@@ -501,7 +501,26 @@ function summarizeEmployee(e: Employee) {
 function formatErrorForAssistant(err: unknown): string {
   const msg = err instanceof Error ? err.message : String(err || 'Unknown error');
   if (msg.toLowerCase().includes('permission-denied') || msg.toLowerCase().includes('insufficient permissions')) {
-    return 'PERMISSION_DENIED: Firestore blocked this operation. Check if Main Owner login is required or if the month is payroll-locked.';
+    try {
+      const parsed = JSON.parse(msg) as { path?: string; operationType?: string; error?: string };
+      const p = String(parsed.path || '');
+      const isPayrollDoc =
+        p.startsWith('published_incentives') ||
+        p.startsWith('monthly_summaries') ||
+        p.startsWith('salary_slips') ||
+        p.startsWith('payout_records') ||
+        p.startsWith('incentive_adjustments') ||
+        p.startsWith('import_batches');
+      if (isPayrollDoc) {
+        return `PERMISSION_DENIED (${p}): Firestore blocked this payroll operation. Check if that month is payroll-locked or if Main Owner login is required for permanent deletion.`;
+      }
+      if (p) {
+        return `PERMISSION_DENIED (${parsed.operationType || 'write'} on ${p}): Firestore security rule rejected the payload — verify required fields or re-login and retry.`;
+      }
+    } catch {
+      // Non-JSON Firestore error
+    }
+    return 'PERMISSION_DENIED: Firestore security rule rejected this write. Please verify your login session or check if a payroll lock applies.';
   }
   return msg.slice(0, 320);
 }
@@ -1086,9 +1105,10 @@ export async function executeVoiceToolCall(
               : emp.emergencyContact,
           isBranchManager:
             args.isBranchManager !== undefined ? asBool(args.isBranchManager) : emp.isBranchManager,
+          linkedGoogleEmail: emp.linkedGoogleEmail,
           customFields: nextCustomFields,
-          status: emp.status,
-          mustChangePassword: emp.mustChangePassword,
+          status: emp.status === 'INACTIVE' ? 'INACTIVE' : 'ACTIVE',
+          mustChangePassword: Boolean(emp.mustChangePassword),
         });
       }
 
@@ -1109,6 +1129,8 @@ export async function executeVoiceToolCall(
       if (deptRaw && nextDeptName) detailBits.push(`डिपार्टमेंट ${nextDeptName}`);
       if (branchChanged) detailBits.push(`शाखा ${targetBranchName}`);
       if (args.designation) detailBits.push(`पद ${asStr(args.designation)}`);
+      if (args.dateOfBirth !== undefined) detailBits.push(`जन्मतारीख ${asStr(args.dateOfBirth)}`);
+      if (args.dateOfJoining !== undefined) detailBits.push(`जॉइनिंग तारीख ${asStr(args.dateOfJoining)}`);
       if (salaryRupees !== undefined) detailBits.push(`मासिक पगार ₹${Math.round(salaryRupees)}`);
       if (rawDateOfExit !== undefined) detailBits.push(`एक्झिट तारीख ${rawDateOfExit || 'काढली'}`);
       if (rawAadhaar !== undefined) detailBits.push('आधार क्रमांक');

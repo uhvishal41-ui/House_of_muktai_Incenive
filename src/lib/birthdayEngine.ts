@@ -213,20 +213,41 @@ export function buildBirthdayProfileFromEmployee(
   const extracted = extractMonthDayFromDob(emp.dateOfBirth);
   if (!extracted) return null;
 
+  const rawEmpId = String(emp.employeeId || '').trim();
+  const safeEmpId = /^[a-zA-Z0-9_-]{1,64}$/.test(rawEmpId)
+    ? rawEmpId
+    : sanitizeId(rawEmpId).slice(0, 64);
+  const safeBranchId = String(emp.branchId || '').trim().slice(0, 64);
+  const safeFullName = String(emp.fullName || '').trim().slice(0, 120);
+  const safeBranchName = String(emp.branchName || '').trim().slice(0, 120);
+  if (!safeEmpId || !safeBranchId || !/^[a-zA-Z0-9_-]{1,64}$/.test(safeBranchId) || !safeFullName || !safeBranchName) {
+    return null;
+  }
+
+  const validDeptIds = new Set(['SAREE', 'LADIES_WEAR', 'KIDS_WEAR', 'MENS_WEAR', 'NON_APPARELS']);
+  const safeDeptId =
+    typeof emp.departmentId === 'string' && validDeptIds.has(emp.departmentId.trim())
+      ? (emp.departmentId.trim() as BirthdayProfile['departmentId'])
+      : undefined;
+  const safeDeptName =
+    typeof emp.departmentName === 'string' ? emp.departmentName.trim().slice(0, 80) : '';
+  const safePhoto =
+    typeof emp.photoDataUrl === 'string' ? emp.photoDataUrl.trim().slice(0, 45000) : '';
+
   return {
-    employeeId: sanitizeId(emp.employeeId).slice(0, 64),
-    fullName: emp.fullName.trim().slice(0, 120),
-    branchId: emp.branchId,
-    branchName: emp.branchName.trim().slice(0, 120),
-    ...(emp.departmentId ? { departmentId: emp.departmentId } : {}),
-    ...(emp.departmentName ? { departmentName: emp.departmentName.trim().slice(0, 80) } : {}),
-    designation: (emp.designation || 'Sales Executive').trim().slice(0, 80),
-    ...(emp.photoDataUrl?.trim() ? { photoDataUrl: emp.photoDataUrl.trim().slice(0, 45000) } : {}),
+    employeeId: safeEmpId,
+    fullName: safeFullName,
+    branchId: safeBranchId,
+    branchName: safeBranchName,
+    ...(safeDeptId ? { departmentId: safeDeptId } : {}),
+    ...(safeDeptName ? { departmentName: safeDeptName } : {}),
+    designation: (String(emp.designation || '').trim() || 'Sales Executive').slice(0, 80),
+    ...(safePhoto ? { photoDataUrl: safePhoto } : {}),
     birthMonthDay: extracted.birthMonthDay,
     birthMonth: extracted.birthMonth,
     birthDay: extracted.birthDay,
     active: true,
-    updatedAt,
+    updatedAt: String(updatedAt || new Date().toISOString()).slice(0, 40),
   };
 }
 

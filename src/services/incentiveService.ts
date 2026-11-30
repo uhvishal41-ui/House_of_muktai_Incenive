@@ -1390,7 +1390,15 @@ export async function saveEmployee(input: {
   existing?: Employee | null;
 }): Promise<{ employee: Employee; provisioningNote: string }> {
   const now = new Date().toISOString();
-  const employeeId = sanitizeId(input.employeeId).slice(0, 64);
+  const rawInputEmpId = String(input.employeeId || '').trim();
+  const existingEmpId = String(input.existing?.employeeId || '').trim();
+  const employeeId =
+    input.existing &&
+    existingEmpId &&
+    rawInputEmpId.toUpperCase() === existingEmpId.toUpperCase() &&
+    /^[a-zA-Z0-9_-]{1,64}$/.test(existingEmpId)
+      ? existingEmpId
+      : sanitizeId(rawInputEmpId).slice(0, 64);
   if (!employeeId || !/^[a-zA-Z0-9_-]{1,64}$/.test(employeeId)) {
     throw new Error('Employee ID must contain only letters, numbers, hyphens (-), or underscores (_).');
   }
@@ -1425,23 +1433,25 @@ export async function saveEmployee(input: {
   const normalizedExistingLogin = liveExisting?.loginId
     ? sanitizeId(liveExisting.loginId).slice(0, 40)
     : '';
+  const existingAuthEmail = String(liveExisting?.authEmail ?? '').trim();
   const authEmail =
-    liveExisting?.authEmail && normalizedExistingLogin === loginId
-      ? liveExisting.authEmail.trim().slice(0, 180)
+    existingAuthEmail && normalizedExistingLogin === loginId
+      ? existingAuthEmail.slice(0, 180)
       : loginIdToAuthEmail(loginId);
 
-  const rawSaleId =
-    input.saleId !== undefined ? input.saleId : (liveExisting?.saleId || '');
+  const rawSaleId = String(
+    input.saleId !== undefined ? input.saleId : (liveExisting?.saleId ?? ''),
+  );
   const resolvedSaleId = rawSaleId.trim()
     ? sanitizeId(rawSaleId.trim()).toUpperCase().slice(0, 40)
     : '';
-  const resolvedGender = (
-    input.gender !== undefined ? input.gender : (liveExisting?.gender || '')
+  const resolvedGender = String(
+    input.gender !== undefined ? input.gender : (liveExisting?.gender ?? ''),
   )
     .trim()
     .slice(0, 20);
-  const resolvedCategory = (
-    input.category !== undefined ? input.category : (liveExisting?.category || '')
+  const resolvedCategory = String(
+    input.category !== undefined ? input.category : (liveExisting?.category ?? ''),
   )
     .trim()
     .slice(0, 40);
@@ -1459,7 +1469,8 @@ export async function saveEmployee(input: {
     }
   }
 
-  const previousAuthUid = (liveExisting?.authUid || '').trim();
+  const rawPreviousAuthUid = String(liveExisting?.authUid || '').trim();
+  const previousAuthUid = /^[a-zA-Z0-9_-]{1,128}$/.test(rawPreviousAuthUid) ? rawPreviousAuthUid : '';
   let authUid = previousAuthUid;
   let credentialsProvisioned = Boolean(liveExisting?.credentialsProvisioned || previousAuthUid);
   let provisioningNote = '';
@@ -1482,89 +1493,53 @@ export async function saveEmployee(input: {
     input.departmentId !== undefined ? input.departmentId : (liveExisting?.departmentId || '');
   const resolvedDept = getDepartmentById(resolvedDeptId);
   const resolvedCustomDeptName = !resolvedDept
-    ? (
+    ? String(
         input.departmentName !== undefined
           ? input.departmentName
           : input.departmentId === ''
             ? ''
-            : liveExisting?.departmentName || ''
+            : liveExisting?.departmentName || '',
       )
         .trim()
         .slice(0, 80)
     : '';
-  const resolvedPhoto =
-    input.photoDataUrl !== undefined
-      ? input.photoDataUrl.trim().slice(0, 45000)
-      : (liveExisting?.photoDataUrl || '');
+  const resolvedPhoto = String(
+    input.photoDataUrl !== undefined ? input.photoDataUrl : liveExisting?.photoDataUrl || '',
+  )
+    .trim()
+    .slice(0, 45000);
 
-  const rawDob =
-    input.dateOfBirth !== undefined ? input.dateOfBirth : liveExisting?.dateOfBirth || '';
-  const resolvedDob = rawDob.trim() ? parseDobToIso(rawDob) || rawDob.trim().slice(0, 20) : '';
-  const resolvedDoj = (
-    input.dateOfJoining !== undefined ? input.dateOfJoining : liveExisting?.dateOfJoining || ''
-  )
-    .trim()
-    .slice(0, 20);
-  const resolvedPan = (
-    input.panNumber !== undefined ? input.panNumber : liveExisting?.panNumber || ''
-  )
-    .trim()
-    .toUpperCase()
-    .slice(0, 20);
-  const resolvedUan = (
-    input.uanNumber !== undefined ? input.uanNumber : liveExisting?.uanNumber || ''
-  )
-    .trim()
-    .slice(0, 24);
-  const resolvedPf = (
-    input.pfNumber !== undefined ? input.pfNumber : liveExisting?.pfNumber || ''
-  )
-    .trim()
-    .slice(0, 32);
-  const resolvedEsic = (
-    input.esicNumber !== undefined ? input.esicNumber : liveExisting?.esicNumber || ''
-  )
-    .trim()
-    .slice(0, 32);
-  const resolvedBankName = (
-    input.bankName !== undefined ? input.bankName : liveExisting?.bankName || ''
-  )
-    .trim()
-    .slice(0, 80);
-  const resolvedBankAcc = maskBankAccountNumber(
-    input.bankAccountMasked !== undefined
-      ? input.bankAccountMasked
-      : liveExisting?.bankAccountMasked || '',
+  const rawDob = String(
+    input.dateOfBirth !== undefined ? input.dateOfBirth : liveExisting?.dateOfBirth || '',
   );
-  const resolvedBankIfsc = (
-    input.bankIfsc !== undefined ? input.bankIfsc : liveExisting?.bankIfsc || ''
-  )
-    .trim()
-    .toUpperCase()
-    .slice(0, 20);
-  const resolvedPhone = (
-    input.phone !== undefined ? input.phone : liveExisting?.phone || ''
-  )
-    .trim()
-    .slice(0, 24);
-  const resolvedAddress = (
-    input.address !== undefined ? input.address : liveExisting?.address || ''
-  )
-    .trim()
-    .slice(0, 240);
-  const resolvedEmergencyContact = (
-    input.emergencyContact !== undefined
-      ? input.emergencyContact
-      : liveExisting?.emergencyContact || ''
-  )
-    .trim()
-    .slice(0, 120);
-
+  const resolvedDob = rawDob.trim() ? parseDobToIso(rawDob) || rawDob.trim().slice(0, 20) : '';
   const pickOptStr = (
-    incoming: string | undefined,
-    existingVal: string | undefined,
+    incoming: unknown,
+    existingVal: unknown,
     maxLen: number,
-  ) => (incoming !== undefined ? incoming : existingVal || '').trim().slice(0, maxLen);
+  ) => String(incoming !== undefined ? incoming : existingVal ?? '').trim().slice(0, maxLen);
+
+  const resolvedDoj = pickOptStr(input.dateOfJoining, liveExisting?.dateOfJoining, 20);
+  const resolvedPan = pickOptStr(input.panNumber, liveExisting?.panNumber, 20).toUpperCase();
+  const resolvedUan = pickOptStr(input.uanNumber, liveExisting?.uanNumber, 24);
+  const resolvedPf = pickOptStr(input.pfNumber, liveExisting?.pfNumber, 32);
+  const resolvedEsic = pickOptStr(input.esicNumber, liveExisting?.esicNumber, 32);
+  const resolvedBankName = pickOptStr(input.bankName, liveExisting?.bankName, 80);
+  const resolvedBankAcc = maskBankAccountNumber(
+    String(
+      input.bankAccountMasked !== undefined
+        ? input.bankAccountMasked
+        : liveExisting?.bankAccountMasked ?? '',
+    ),
+  );
+  const resolvedBankIfsc = pickOptStr(input.bankIfsc, liveExisting?.bankIfsc, 20).toUpperCase();
+  const resolvedPhone = pickOptStr(input.phone, liveExisting?.phone, 24);
+  const resolvedAddress = pickOptStr(input.address, liveExisting?.address, 240);
+  const resolvedEmergencyContact = pickOptStr(
+    input.emergencyContact,
+    liveExisting?.emergencyContact,
+    120,
+  );
 
   const resolvedFatherOrSpouseName = pickOptStr(
     input.fatherOrSpouseName,
@@ -1659,12 +1634,32 @@ export async function saveEmployee(input: {
   const resolvedCustomFields = sanitizeEmployeeCustomFields(rawCustomFields);
 
   const resolvedDesignation =
-    (input.designation || liveExisting?.designation || 'Employee').trim().slice(0, 80) ||
+    String(input.designation || liveExisting?.designation || 'Employee').trim().slice(0, 80) ||
     'Employee';
   const resolvedCreatedAt =
-    typeof liveExisting?.createdAt === 'string' && liveExisting.createdAt.trim()
-      ? liveExisting.createdAt.trim().slice(0, 40)
+    typeof liveExisting?.createdAt === 'string' &&
+    liveExisting.createdAt.length >= 1 &&
+    liveExisting.createdAt.length <= 40
+      ? liveExisting.createdAt
       : now;
+
+  const resolvedStatus: 'ACTIVE' | 'INACTIVE' =
+    String(input.status || liveExisting?.status || 'ACTIVE').trim().toUpperCase() === 'INACTIVE'
+      ? 'INACTIVE'
+      : 'ACTIVE';
+  const resolvedMustChangePassword = Boolean(
+    input.mustChangePassword !== undefined
+      ? input.mustChangePassword
+      : liveExisting?.mustChangePassword ?? false,
+  );
+  const resolvedLinkedGoogleEmail = String(
+    input.linkedGoogleEmail !== undefined
+      ? input.linkedGoogleEmail
+      : liveExisting?.linkedGoogleEmail || '',
+  )
+    .trim()
+    .toLowerCase()
+    .slice(0, 180);
 
   // Phase 2 enforces EMPLOYEE role only (BRANCH_MANAGER disabled)
   const record: Employee = {
@@ -1717,15 +1712,13 @@ export async function saveEmployee(input: {
       : liveExisting?.isBranchManager
         ? { isBranchManager: true }
         : {}),
-    status: input.status,
-    mustChangePassword: input.mustChangePassword,
+    status: resolvedStatus,
+    mustChangePassword: resolvedMustChangePassword,
     credentialsProvisioned,
     createdAt: resolvedCreatedAt,
     updatedAt: now,
     ...(authUid ? { authUid } : {}),
-    ...(input.linkedGoogleEmail?.trim()
-      ? { linkedGoogleEmail: input.linkedGoogleEmail.trim().toLowerCase().slice(0, 180) }
-      : {}),
+    ...(resolvedLinkedGoogleEmail ? { linkedGoogleEmail: resolvedLinkedGoogleEmail } : {}),
     ...(resolvedPhone ? { phone: resolvedPhone } : {}),
     ...(resolvedAlternatePhone ? { alternatePhone: resolvedAlternatePhone } : {}),
     ...(resolvedPersonalEmail ? { personalEmail: resolvedPersonalEmail } : {}),
@@ -1743,9 +1736,11 @@ export async function saveEmployee(input: {
       : {}),
   };
 
-  try {
-    // Pillar 7 atomic writeBatch: employees/{employeeId} + active_auth_uids/{authUid} stay strictly in sync
-    const wb = writeBatch(db);
+  const birthdayProfile = buildBirthdayProfileFromEmployee(record, now);
+  const shouldDeleteBirthdayProfile =
+    !birthdayProfile && Boolean(liveExisting?.dateOfBirth || liveExisting?.status === 'ACTIVE');
+
+  const appendEmployeeAndAuthOps = (wb: ReturnType<typeof writeBatch>) => {
     wb.set(doc(db, 'employees', employeeId), record);
 
     if (
@@ -1772,18 +1767,40 @@ export async function saveEmployee(input: {
         wb.delete(doc(db, 'active_auth_uids', authUid));
       }
     }
+  };
 
-    // Atomically sync privacy-isolated 12-branch birthday_profiles directory
-    const birthdayProfile = buildBirthdayProfileFromEmployee(record, now);
+  try {
+    // Pillar 7 atomic writeBatch: employees/{employeeId} + active_auth_uids/{authUid} + birthday_profiles/{employeeId}
+    const wb = writeBatch(db);
+    appendEmployeeAndAuthOps(wb);
     if (birthdayProfile) {
       wb.set(doc(db, 'birthday_profiles', employeeId), birthdayProfile);
-    } else if (liveExisting?.dateOfBirth || liveExisting?.status === 'ACTIVE') {
+    } else if (shouldDeleteBirthdayProfile) {
       wb.delete(doc(db, 'birthday_profiles', employeeId));
     }
-
     await wb.commit();
-  } catch (error) {
-    handleFirestoreError(error, OperationType.WRITE, `employees/${employeeId}`);
+  } catch (batchErr) {
+    // Fallback isolation: commit Pillar 7 atomic employees + active_auth_uids first so a legacy birthday_profiles doc never blocks saving the employee
+    try {
+      const coreWb = writeBatch(db);
+      appendEmployeeAndAuthOps(coreWb);
+      await coreWb.commit();
+    } catch (coreErr) {
+      const diag = `Employee save blocked for ${employeeId} (loginId=${loginId}, branchId=${cleanBranchId}, status=${resolvedStatus}, hasAuthUid=${Boolean(authUid)}).`;
+      console.error(diag, coreErr, batchErr);
+      handleFirestoreError(coreErr, OperationType.WRITE, `employees/${employeeId}`);
+    }
+
+    // Best-effort independent sync for privacy-isolated birthday_profiles after employee save succeeds
+    try {
+      if (birthdayProfile) {
+        await setDoc(doc(db, 'birthday_profiles', employeeId), birthdayProfile);
+      } else if (shouldDeleteBirthdayProfile) {
+        await deleteDoc(doc(db, 'birthday_profiles', employeeId));
+      }
+    } catch (bpErr) {
+      console.warn(`Non-blocking birthday_profiles sync warning for ${employeeId}:`, bpErr);
+    }
   }
 
   // Non-blocking post-commit backfill if a new authUid was provisioned

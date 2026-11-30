@@ -27,18 +27,29 @@ service cloud.firestore {
     function isMainOwner() {
       return isSignedIn()
         && request.auth.token.email_verified == true
-        && request.auth.token.email == 'uhvishal41@gmail.com';
+        && request.auth.token.email is string
+        && request.auth.token.email.lower() == 'uhvishal41@gmail.com';
+    }
+
+    function isValidPasswordAdminDoc(adminData) {
+      return adminData.role == 'SUPER_ADMIN'
+        && adminData.active == true
+        && adminData.authType == 'PASSWORD'
+        && adminData.email is string
+        && request.auth.token.email is string
+        && adminData.email.lower() == request.auth.token.email.lower();
     }
 
     // Active Username+Password Admin provisioned strictly by Main Owner in /admins/{uid}
     function isActivePasswordAdmin() {
       return isSignedIn()
         && exists(/databases/$(database)/documents/admins/$(request.auth.uid))
-        && get(/databases/$(database)/documents/admins/$(request.auth.uid)).data.role == 'SUPER_ADMIN'
-        && get(/databases/$(database)/documents/admins/$(request.auth.uid)).data.active == true
-        && get(/databases/$(database)/documents/admins/$(request.auth.uid)).data.authType == 'PASSWORD'
-        && request.auth.token.email is string
-        && get(/databases/$(database)/documents/admins/$(request.auth.uid)).data.email.lower() == request.auth.token.email.lower();
+        && isValidPasswordAdminDoc(get(/databases/$(database)/documents/admins/$(request.auth.uid)).data);
+    }
+
+    function isValidGoogleAdminDoc(adminData) {
+      return adminData.role == 'SUPER_ADMIN'
+        && adminData.active == true;
     }
 
     // Operational Admin Gate: Main Owner OR Active Admin (Password or verified Google)
@@ -49,8 +60,7 @@ service cloud.firestore {
           isSignedIn()
           && request.auth.token.email_verified == true
           && exists(/databases/$(database)/documents/admins/$(request.auth.uid))
-          && get(/databases/$(database)/documents/admins/$(request.auth.uid)).data.role == 'SUPER_ADMIN'
-          && get(/databases/$(database)/documents/admins/$(request.auth.uid)).data.active == true
+          && isValidGoogleAdminDoc(get(/databases/$(database)/documents/admins/$(request.auth.uid)).data)
         );
     }
 
@@ -257,47 +267,17 @@ service cloud.firestore {
         && isNonEmptyString(data.fullName, 120)
         && isValidId(data.branchId)
         && isNonEmptyString(data.branchName, 120)
-        && isOptionalDepartmentId(data, 'departmentId')
-        && isOptionalString(data, 'departmentName', 80)
+        && data.get('departmentId', '') in ['', 'SAREE', 'LADIES_WEAR', 'KIDS_WEAR', 'MENS_WEAR', 'NON_APPARELS']
         && isOptionalString(data, 'photoDataUrl', 45000)
         && isNonEmptyString(data.designation, 80)
-        && isOptionalString(data, 'gender', 20)
-        && isOptionalString(data, 'category', 40)
-        && isOptionalString(data, 'fatherOrSpouseName', 120)
-        && isOptionalString(data, 'maritalStatus', 24)
-        && isOptionalString(data, 'bloodGroup', 12)
-        && isOptionalString(data, 'qualification', 80)
         && isOptionalString(data, 'dateOfBirth', 20)
         && isOptionalString(data, 'dateOfJoining', 20)
         && isOptionalString(data, 'dateOfExit', 20)
-        && isOptionalString(data, 'exitReason', 200)
-        && isOptionalString(data, 'employmentType', 32)
-        && isOptionalString(data, 'reportingManager', 120)
-        && isOptionalString(data, 'shiftTiming', 60)
-        && isOptionalString(data, 'weeklyOffDay', 24)
-        && isOptionalString(data, 'uniformSize', 16)
         && isOptionalString(data, 'aadhaarMasked', 20)
         && isOptionalString(data, 'panNumber', 20)
-        && isOptionalString(data, 'uanNumber', 24)
-        && isOptionalString(data, 'pfNumber', 32)
-        && isOptionalString(data, 'esicNumber', 32)
-        && isOptionalString(data, 'bankName', 80)
-        && isOptionalString(data, 'bankBranchName', 100)
         && isOptionalString(data, 'bankAccountMasked', 32)
-        && isOptionalString(data, 'bankIfsc', 20)
-        && isOptionalString(data, 'upiId', 80)
-        && isOptionalString(data, 'paymentMode', 40)
-        && isOptionalNonNegInt(data, 'monthlyGrossSalaryPaise')
         && isOptionalString(data, 'phone', 24)
-        && isOptionalString(data, 'alternatePhone', 24)
-        && isOptionalString(data, 'personalEmail', 180)
-        && isOptionalString(data, 'address', 240)
-        && isOptionalString(data, 'permanentAddress', 240)
-        && isOptionalString(data, 'emergencyContactName', 120)
-        && isOptionalString(data, 'emergencyContact', 120)
-        && isOptionalString(data, 'nomineeName', 120)
-        && isOptionalString(data, 'nomineeRelation', 60)
-        && isOptionalString(data, 'hrRemarks', 300)
+        && isOptionalNonNegInt(data, 'monthlyGrossSalaryPaise')
         && (!('customFields' in data) || (data.customFields is map && data.customFields.size() <= 25))
         && data.role == 'EMPLOYEE'
         && isOptionalBool(data, 'isBranchManager')
@@ -1209,9 +1189,9 @@ service cloud.firestore {
         );
       allow update: if isValidId(authUid) && isSuperAdmin() && isValidActiveAuthUid(incoming())
         && incoming().authUid == authUid
-        && (!('authUid' in existing()) || incoming().authUid == existing().authUid)
-        && incoming().diff(existing()).addedKeys().hasOnly(['employeeId', 'departmentId', 'branchId', 'branchName', 'isBranchManager', 'active', 'updatedAt'])
-        && incoming().diff(existing()).changedKeys().hasOnly(['employeeId', 'departmentId', 'branchId', 'branchName', 'isBranchManager', 'active', 'updatedAt']);
+        && (!('authUid' in existing()) || !(existing().authUid is string) || existing().authUid == '' || incoming().authUid == existing().authUid)
+        && incoming().diff(existing()).addedKeys().hasOnly(['authUid', 'employeeId', 'departmentId', 'branchId', 'branchName', 'isBranchManager', 'active', 'updatedAt'])
+        && incoming().diff(existing()).changedKeys().hasOnly(['authUid', 'employeeId', 'departmentId', 'branchId', 'branchName', 'isBranchManager', 'active', 'updatedAt']);
       allow delete: if isValidId(authUid) && isSuperAdmin();
     }
 
@@ -1249,38 +1229,19 @@ service cloud.firestore {
             isSuperAdmin()
             && isValidEmployee(incoming())
             && incoming().employeeId == employeeId
-            && (!('employeeId' in existing()) || incoming().employeeId == existing().employeeId)
-            && (!('createdAt' in existing()) || incoming().createdAt == existing().createdAt)
-            && incoming().diff(existing()).addedKeys().hasOnly([
-              'saleId', 'loginId', 'authEmail', 'linkedGoogleEmail', 'authUid', 'fullName',
-              'branchId', 'branchName', 'departmentId', 'departmentName', 'photoDataUrl',
-              'designation', 'gender', 'category',
-              'fatherOrSpouseName', 'maritalStatus', 'bloodGroup', 'qualification',
-              'dateOfBirth', 'dateOfJoining', 'dateOfExit', 'exitReason',
-              'employmentType', 'reportingManager', 'shiftTiming', 'weeklyOffDay', 'uniformSize',
-              'aadhaarMasked', 'panNumber', 'uanNumber', 'pfNumber', 'esicNumber',
-              'bankName', 'bankBranchName', 'bankAccountMasked', 'bankIfsc', 'upiId', 'paymentMode',
-              'monthlyGrossSalaryPaise',
-              'phone', 'alternatePhone', 'personalEmail', 'address', 'permanentAddress',
-              'emergencyContactName', 'emergencyContact', 'nomineeName', 'nomineeRelation', 'hrRemarks',
-              'customFields',
-              'role', 'isBranchManager', 'status', 'mustChangePassword', 'credentialsProvisioned', 'createdAt', 'updatedAt'
-            ])
-            && incoming().diff(existing()).changedKeys().hasOnly([
-              'saleId', 'loginId', 'authEmail', 'linkedGoogleEmail', 'authUid', 'fullName',
-              'branchId', 'branchName', 'departmentId', 'departmentName', 'photoDataUrl',
-              'designation', 'gender', 'category',
-              'fatherOrSpouseName', 'maritalStatus', 'bloodGroup', 'qualification',
-              'dateOfBirth', 'dateOfJoining', 'dateOfExit', 'exitReason',
-              'employmentType', 'reportingManager', 'shiftTiming', 'weeklyOffDay', 'uniformSize',
-              'aadhaarMasked', 'panNumber', 'uanNumber', 'pfNumber', 'esicNumber',
-              'bankName', 'bankBranchName', 'bankAccountMasked', 'bankIfsc', 'upiId', 'paymentMode',
-              'monthlyGrossSalaryPaise',
-              'phone', 'alternatePhone', 'personalEmail', 'address', 'permanentAddress',
-              'emergencyContactName', 'emergencyContact', 'nomineeName', 'nomineeRelation', 'hrRemarks',
-              'customFields',
-              'role', 'isBranchManager', 'status', 'mustChangePassword', 'credentialsProvisioned', 'updatedAt'
-            ])
+            && (
+              !('employeeId' in existing())
+              || !(existing().employeeId is string)
+              || existing().employeeId == ''
+              || incoming().employeeId == existing().employeeId
+            )
+            && (
+              !('createdAt' in existing())
+              || !(existing().createdAt is string)
+              || existing().createdAt.size() == 0
+              || existing().createdAt.size() > 40
+              || incoming().createdAt == existing().createdAt
+            )
             && isActiveRegistrySyncedAfter(incoming())
             && isPriorAuthUidCleanedUp(existing(), incoming())
           )
@@ -1746,14 +1707,14 @@ service cloud.firestore {
         && incoming().employeeId == employeeId;
       allow update: if isValidId(employeeId) && isSuperAdmin() && isValidBirthdayProfile(incoming())
         && incoming().employeeId == employeeId
-        && (!('employeeId' in existing()) || incoming().employeeId == existing().employeeId)
+        && (!('employeeId' in existing()) || !(existing().employeeId is string) || existing().employeeId == '' || incoming().employeeId == existing().employeeId)
         && incoming().diff(existing()).addedKeys().hasOnly([
-          'fullName', 'branchId', 'branchName', 'departmentId', 'departmentName',
+          'employeeId', 'fullName', 'branchId', 'branchName', 'departmentId', 'departmentName',
           'designation', 'photoDataUrl', 'birthMonthDay', 'birthMonth', 'birthDay',
           'active', 'updatedAt'
         ])
         && incoming().diff(existing()).changedKeys().hasOnly([
-          'fullName', 'branchId', 'branchName', 'departmentId', 'departmentName',
+          'employeeId', 'fullName', 'branchId', 'branchName', 'departmentId', 'departmentName',
           'designation', 'photoDataUrl', 'birthMonthDay', 'birthMonth', 'birthDay',
           'active', 'updatedAt'
         ]);
