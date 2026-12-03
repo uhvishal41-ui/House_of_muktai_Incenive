@@ -1961,7 +1961,7 @@ test('31. firestore.rules separates Super Admin draft ops from Main Owner publis
   );
   assert.match(
     batchBlockMatch[0],
-    /isMainOwner\(\)\s*&& existing\(\)\.status == 'PUBLISHED'\s*&& incoming\(\)\.status == 'PUBLISHED'/,
+    /isMainOwner\(\)[\s\S]*?!isMonthPayrollLocked\(existing\(\)\.businessDate\[0:7\]\)[\s\S]*?&& existing\(\)\.status == 'PUBLISHED'\s*&& incoming\(\)\.status == 'PUBLISHED'/,
   );
   assert.match(batchBlockMatch[0], /'totalSaleAmtPaise'/);
   assert.match(batchBlockMatch[0], /'totalSaleQty'/);
@@ -2646,7 +2646,7 @@ test('41. firestore.rules enforces exact Salary Slip arithmetic & privacy isolat
   assert.match(slipBlock[0], /incoming\(\)\.uploadedAt == existing\(\)\.uploadedAt/);
   assert.match(
     slipBlock[0],
-    /allow delete: if isValidId\(slipId\) && isMainOwner\(\) && !isMonthPayrollLocked\(existing\(\)\.monthKey\);/,
+    /allow delete: if isValidId\(slipId\) && isSuperAdmin\(\) && !isMonthPayrollLocked\(existing\(\)\.monthKey\);/,
   );
 
   // 3. departmentVisibilityService cascades Admin Month Visibility toggles to salary_slips
@@ -4241,10 +4241,12 @@ test('65. Firestore rules whitelist Dual-ID fields, enforce 45-column SalarySlip
 
   const rulesNoComments = rulesText.replace(/\/\/[^\n]*/g, '');
 
-  // 1. Employee Dual-ID fields whitelisted
-  assert.match(rulesNoComments, /isOptionalString\(data,\s*'saleId',\s*40\)/);
-  assert.match(rulesNoComments, /isOptionalString\(data,\s*'gender',\s*20\)/);
-  assert.match(rulesNoComments, /isOptionalString\(data,\s*'category',\s*40\)/);
+  // 1. Employee Dual-ID fields whitelisted in isValidEmployee (optimized to stay well under Firestore 1,000-expression limit)
+  const validEmpFn = rulesNoComments.match(/function isValidEmployee\(data\)\s*\{[\s\S]*?\n    \}/);
+  assert.ok(validEmpFn, 'isValidEmployee validator must exist');
+  assert.match(validEmpFn[0], /isOptionalString\(data,\s*'saleId',\s*40\)/);
+  assert.ok(validEmpFn[0].includes("'gender'"), "isValidEmployee hasOnly must whitelist 'gender'");
+  assert.ok(validEmpFn[0].includes("'category'"), "isValidEmployee hasOnly must whitelist 'category'");
 
   // 2. SalarySlip split earnings/deductions validators with all new heads
   assert.match(rulesNoComments, /function isValidSalarySlipEarnings\(data\)/);
@@ -6787,12 +6789,14 @@ test('89. Audit fixes enforce Employee Master update whitelist, Payroll Lock acr
     .readFileSync(path.resolve(process.cwd(), 'firestore.rules'), 'utf-8')
     .replace(/\/\/[^\n]*/g, '');
 
-  // 1. Employee Master update whitelist allows dateOfExit, aadhaarMasked, monthlyGrossSalaryPaise
+  // 1. Employee Master validator (enforced on create & update) whitelists & validates dateOfExit, aadhaarMasked, monthlyGrossSalaryPaise
+  const validEmpFn = rulesNoComments.match(/function isValidEmployee\(data\)\s*\{[\s\S]*?\n    \}/);
   const empBlock = rulesNoComments.match(/match \/employees\/\{employeeId\}\s*\{[\s\S]*?\n    \}/);
-  assert.ok(empBlock, 'employees rules block must exist');
-  assert.ok(empBlock[0].includes("'dateOfExit'"), 'employees update whitelist must include dateOfExit');
-  assert.ok(empBlock[0].includes("'aadhaarMasked'"), 'employees update whitelist must include aadhaarMasked');
-  assert.ok(empBlock[0].includes("'monthlyGrossSalaryPaise'"), 'employees update whitelist must include monthlyGrossSalaryPaise');
+  assert.ok(validEmpFn, 'isValidEmployee validator must exist');
+  assert.ok(empBlock && empBlock[0].includes('isValidEmployee(incoming())'), 'employees update must enforce isValidEmployee(incoming())');
+  assert.ok(validEmpFn[0].includes("isOptionalString(data, 'dateOfExit', 20)"), 'isValidEmployee must validate dateOfExit');
+  assert.ok(validEmpFn[0].includes("isOptionalString(data, 'aadhaarMasked', 20)"), 'isValidEmployee must validate aadhaarMasked');
+  assert.ok(validEmpFn[0].includes("isOptionalNonNegInt(data, 'monthlyGrossSalaryPaise')"), 'isValidEmployee must validate monthlyGrossSalaryPaise');
 
   // 2. Payroll Lock enforced across monthly_summaries, payout_records, and incentive_adjustments
   for (const col of ['monthly_summaries', 'payout_records', 'incentive_adjustments']) {
@@ -6914,8 +6918,8 @@ test('90. Main Owner can set/reset passwords for any Admin or Employee with same
 
   const empMasterUiSrc = fs.readFileSync(path.resolve(process.cwd(), 'src/components/admin/EmployeeMaster.tsx'), 'utf-8');
   assert.ok(empMasterUiSrc.includes('ownerSetEmployeePassword'));
-  assert.ok(empMasterUiSrc.includes('Main Owner · Set Employee Password'));
-  assert.ok(empMasterUiSrc.includes('isMainOwner && pwdTargetEmp'));
+  assert.ok(empMasterUiSrc.includes("{isMainOwner ? 'Main Owner' : 'Admin'} · Set Employee Password"));
+  assert.ok(empMasterUiSrc.includes('{pwdTargetEmp && ('));
   assert.ok(empMasterUiSrc.includes('Employee Password Ready'));
 });
 
