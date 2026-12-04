@@ -7289,10 +7289,378 @@ test('93. buildMissingEmployeeRecordsFromSalaryRows creates schema-valid Employe
   assert.ok(managerSrc.includes('bulkSyncMatchedEmployeesFromSalaryRows'));
 });
 
+// =========================================================================
+// TEST 94: Full-Month 5,168-Row Nov 2026 Incentive CSV Exact Figure Match
+// =========================================================================
+test('94. Full-month Nov 2026 incentive CSV auto-fixes swapped Sale Amt/Qty columns, skips unlabeled footer, handles negative returns & same-day branch splits, and matches all 3-slab & grand totals to the exact paise', async () => {
+  const csvPath = path.resolve(
+    process.cwd(),
+    'public/assets/aistudio/house-of-muktai-incentive-template-2026-12-04_6e3dd062.csv',
+  );
+  const csvBuffer = fs.readFileSync(csvPath);
+  const parsed = await parseExcelBuffer(
+    csvBuffer,
+    'house-of-muktai-incentive-template-2026-12-04.csv',
+  );
 
+  // 1. Exact row counts, Excel serial date parsing (46355/46356 -> Nov 29/30), and footer skip
+  assert.equal(parsed.totalRows, 5168);
+  assert.equal(parsed.skippedSummaryRows, 1);
+  assert.equal(parsed.periodStart, '2026-11-01');
+  assert.equal(parsed.periodEnd, '2026-11-30');
 
+  // 2. Swapped Sale Amount <-> Sale Quantity auto-detected on Sections 1 & 2, untouched on Section 3
+  assert.ok(parsed.swappedSaleSections?.includes('New Items Sale'));
+  assert.ok(parsed.swappedSaleSections?.includes('Old Items Sale'));
+  assert.equal(parsed.swappedSaleSections?.includes('Other Items Sale'), false);
 
+  // 3. Build complete canonical Branch & Employee Master for all 232 unique Sales IDs at their latest dated branch
+  const mapping = parsed.suggestedMapping;
+  const branchMap = new Map<string, Branch>();
+  const latestByEmp = new Map<
+    string,
+    { employeeId: string; fullName: string; branchId: string; branchName: string; latestDate: string }
+  >();
 
+  for (const row of parsed.rows) {
+    const rawEmpId = mapping.employeeId ? String(row.raw[mapping.employeeId] ?? '').trim() : '';
+    const rawSaleId = mapping.saleId ? String(row.raw[mapping.saleId] ?? '').trim() : '';
+    const empId = rawEmpId || rawSaleId;
+    const empName = String(row.raw[mapping.employeeName] || '').trim() || `Staff ${empId}`;
+    const rawBranch = String(row.raw[mapping.branchCode] || '').trim();
+    const canonicalBranch = resolveCanonicalBranchName(rawBranch) || rawBranch.toUpperCase();
+    const branchId = canonicalBranch.replace(/[^A-Z0-9]+/g, '_').replace(/^_+|_+$/g, '');
+    const rowDate = parseExcelDateCellToIso(row.raw[mapping.businessDate]) || '2026-11-01';
 
+    if (!branchMap.has(branchId)) {
+      branchMap.set(branchId, {
+        branchId,
+        branchCode: branchId,
+        branchName: canonicalBranch,
+        city: canonicalBranch,
+        active: true,
+        createdAt: '2026-10-01T00:00:00.000Z',
+        updatedAt: '2026-10-01T00:00:00.000Z',
+      });
+    }
 
+    const prev = latestByEmp.get(empId);
+    if (!prev || rowDate.localeCompare(prev.latestDate) >= 0) {
+      latestByEmp.set(empId, {
+        employeeId: empId,
+        fullName: empName,
+        branchId,
+        branchName: canonicalBranch,
+        latestDate: rowDate,
+      });
+    }
+  }
+
+  assert.equal(latestByEmp.size, 232);
+  const allBranches = Array.from(branchMap.values());
+  const allEmployees: Employee[] = Array.from(latestByEmp.values()).map((e) => ({
+    employeeId: e.employeeId,
+    saleId: e.employeeId,
+    loginId: `HOM${e.employeeId.replace(/[^A-Z0-9]/gi, '').toUpperCase()}`,
+    authEmail: `hom${e.employeeId.replace(/[^A-Z0-9]/gi, '').toLowerCase()}@staff.homfash.internal`,
+    authUid: `uid-emp-${e.employeeId}`,
+    fullName: e.fullName,
+    branchId: e.branchId,
+    branchName: e.branchName,
+    designation: 'Sales Executive',
+    role: 'EMPLOYEE',
+    status: 'ACTIVE',
+    mustChangePassword: false,
+    credentialsProvisioned: true,
+    createdAt: '2026-10-01T00:00:00.000Z',
+    updatedAt: '2026-10-01T00:00:00.000Z',
+  }));
+
+  // 4. Validate full batch with all 232 employees at latest branches -> ZERO errors, ZERO ping-pong transfers
+  const validation = validateImportBatch({
+    periodStart: parsed.periodStart,
+    periodEnd: parsed.periodEnd,
+    rawBannerDateText: parsed.reportDateRangeText,
+    rawTotalRows: parsed.totalRows,
+    skippedBlankRows: parsed.skippedBlankRows,
+    skippedSummaryRows: parsed.skippedSummaryRows,
+    rows: parsed.rows,
+    mapping,
+    branches: allBranches,
+    employees: allEmployees,
+    publishedIncentives: [],
+  });
+
+  assert.equal(validation.metrics.invalidRows, 0);
+  assert.equal(validation.metrics.duplicateInFileRecords, 0);
+  assert.equal(validation.metrics.branchTransferWarnings, 0);
+  assert.equal(validation.metrics.consolidatedSameDayBranchRows, 2);
+  assert.equal(validation.metrics.publishableRows, 5166);
+
+  // 5. Exact 3-slab & grand totals match CSV rows to the last paise
+  assert.equal(validation.metrics.component1TotalPaise, 53_564_800);
+  assert.equal(validation.metrics.saleAmt1TotalPaise, 6_132_318_700);
+  assert.equal(validation.metrics.saleQty1Total, 80_133);
+
+  assert.equal(validation.metrics.component2TotalPaise, 9_070_900);
+  assert.equal(validation.metrics.saleAmt2TotalPaise, 181_446_700);
+  assert.equal(validation.metrics.saleQty2Total, 4_455);
+
+  assert.equal(validation.metrics.component3TotalPaise, 4_675_600);
+  assert.equal(validation.metrics.saleAmt3TotalPaise, 935_641_500);
+  assert.equal(validation.metrics.saleQty3Total, 99_372);
+
+  assert.equal(validation.metrics.totalIncentivePaise, 67_311_300);
+  assert.equal(validation.metrics.totalSaleAmtPaise, 7_249_406_900);
+  assert.equal(validation.metrics.totalSaleQty, 183_960);
+
+  // Publishable totals equal full-sheet totals 100%
+  assert.equal(validation.metrics.sheetTotalIncentivePaise, validation.metrics.totalIncentivePaise);
+  assert.equal(validation.metrics.sheetTotalSaleAmtPaise, validation.metrics.totalSaleAmtPaise);
+  assert.equal(validation.metrics.sheetTotalSaleQty, validation.metrics.totalSaleQty);
+
+  // 6. Mid-month transfer employee 2483 (MIDC -> MOTIBAG): when Master has old branch MIDC,
+  // validation targets ONLY the latest branch (BARAMATI_MOTIBAG), avoiding ping-pong loops
+  const employeesWithOld2483 = allEmployees.map((emp) =>
+    emp.employeeId === '2483'
+      ? { ...emp, branchId: 'BARAMATI_MIDC', branchName: 'BARAMATI MIDC' }
+      : emp,
+  );
+  const transferCheck = validateImportBatch({
+    periodStart: parsed.periodStart,
+    periodEnd: parsed.periodEnd,
+    rawBannerDateText: parsed.reportDateRangeText,
+    rawTotalRows: parsed.totalRows,
+    skippedBlankRows: parsed.skippedBlankRows,
+    skippedSummaryRows: parsed.skippedSummaryRows,
+    rows: parsed.rows,
+    mapping,
+    branches: allBranches,
+    employees: employeesWithOld2483,
+    publishedIncentives: [],
+  });
+  const pending2483 = transferCheck.branchTransfers.find((t) => t.employeeId === '2483');
+  assert.ok(pending2483, 'Mid-month transferred employee 2483 must appear in branchTransfers when on old branch');
+  assert.equal(pending2483.masterBranchId, 'BARAMATI_MIDC');
+  assert.equal(pending2483.excelBranchId, 'BARAMATI_MOTIBAGH');
+
+  // 7. Negative return net employees (857 = -100 paise, 44 = -300 paise) aggregate accurately
+  const simulatedPublished: PublishedIncentive[] = validation.rows
+    .filter((r) => r.validationStatus === 'VALID' && r.resolution !== 'SKIP')
+    .map((r) => ({
+      recordId: r.recordKey,
+      employeeId: r.employeeId,
+      authUid: `uid-emp-${r.employeeId}`,
+      employeeName: r.employeeName,
+      branchId: r.branchId,
+      branchName: r.branchName,
+      businessDate: r.businessDate,
+      importType: 'DAILY',
+      periodStart: r.periodStart,
+      periodEnd: r.periodEnd,
+      monthKey: r.businessDate.slice(0, 7),
+      component1Label: 'New Items Sale',
+      component2Label: 'Old Items Sale',
+      component3Label: 'Other Items Sale',
+      component1Paise: r.component1Paise,
+      component2Paise: r.component2Paise,
+      component3Paise: r.component3Paise,
+      totalPaise: r.totalPaise,
+      saleAmt1Paise: r.saleAmt1Paise,
+      saleQty1: r.saleQty1,
+      saleAmt2Paise: r.saleAmt2Paise,
+      saleQty2: r.saleQty2,
+      saleAmt3Paise: r.saleAmt3Paise,
+      saleQty3: r.saleQty3,
+      totalSaleAmtPaise: r.totalSaleAmtPaise,
+      totalSaleQty: r.totalSaleQty,
+      version: 1,
+      batchId: 'test-batch-nov-2026',
+      status: 'PUBLISHED',
+      publishedByEmail: 'uhvishal41@gmail.com',
+      publishedAt: '2026-12-04T10:00:00.000Z',
+    }));
+
+  const summary857 = aggregateEmployeeMonth(simulatedPublished, '857', '2026-11');
+  const summary44 = aggregateEmployeeMonth(simulatedPublished, '44', '2026-11');
+  assert.equal(summary857.grandTotalPaise, -100);
+  assert.equal(summary44.grandTotalPaise, -300);
+});
+
+// =========================================================================
+// TEST 95: Sales ID vs EMP ID Collision Guard + Inactive Historical Toggle
+// =========================================================================
+test('95. Sales ID never hijacks a different employee sharing the same EMP ID digits, and includeInactiveEmployees reconciles exited staff rows', async () => {
+  const collisionMaster: Employee[] = [
+    {
+      ...EMPLOYEES[0],
+      employeeId: '78',
+      saleId: '45',
+      loginId: 'HOM78',
+      fullName: 'ARCHNA MAHESH KAKADE',
+      branchId: 'BARAMATI_MIDC',
+      branchName: 'BARAMATI MIDC',
+      status: 'ACTIVE',
+    },
+    {
+      ...EMPLOYEES[0],
+      employeeId: '2391',
+      saleId: undefined,
+      loginId: 'HOM2391',
+      fullName: 'ADITYA TANAJI THORAT',
+      branchId: 'BARAMATI_MIDC',
+      branchName: 'BARAMATI MIDC',
+      status: 'ACTIVE',
+    },
+    {
+      ...EMPLOYEES[1],
+      employeeId: '888',
+      saleId: '888',
+      loginId: 'HOM888',
+      fullName: 'EXITED NOVEMBER STAFF',
+      branchId: 'BARAMATI_MIDC',
+      branchName: 'BARAMATI MIDC',
+      status: 'INACTIVE',
+    },
+  ];
+
+  const mapping = {
+    businessDate: 'Date',
+    employeeId: 'Employee ID',
+    saleId: 'Sales ID',
+    employeeName: 'Employee Name',
+    branchCode: 'Branch Name',
+    component1: 'New Items Sale',
+    component2: 'Old Items Sale',
+    component3: 'Other Items Sale',
+  };
+
+  const rows = [
+    {
+      rowNumber: 2,
+      raw: {
+        Date: '01-11-2026',
+        'Branch Name': 'BARAMATI MIDC',
+        'Employee Name': 'ARCHNA MAHESH KAKADE',
+        'Employee ID': null,
+        'Sales ID': '45',
+        'New Items Sale': '100',
+        'Old Items Sale': '0',
+        'Other Items Sale': '0',
+      },
+    },
+    {
+      rowNumber: 3,
+      raw: {
+        Date: '01-11-2026',
+        'Branch Name': 'BARAMATI MIDC',
+        'Employee Name': 'SANDEEP ASHOK MAGAR',
+        'Employee ID': null,
+        'Sales ID': '78', // Collides with Archna's EMP ID 78! Must NOT hijack Archna!
+        'New Items Sale': '200',
+        'Old Items Sale': '0',
+        'Other Items Sale': '0',
+      },
+    },
+    {
+      rowNumber: 4,
+      raw: {
+        Date: '01-11-2026',
+        'Branch Name': 'BARAMATI MIDC',
+        'Employee Name': 'Sonali Rohidas Shinde',
+        'Employee ID': null,
+        'Sales ID': '2391', // Collides with Aditya's EMP ID 2391 (blank saleId)! Must NOT hijack Aditya!
+        'New Items Sale': '300',
+        'Old Items Sale': '0',
+        'Other Items Sale': '0',
+      },
+    },
+    {
+      rowNumber: 5,
+      raw: {
+        Date: '01-11-2026',
+        'Branch Name': 'BARAMATI MIDC',
+        'Employee Name': 'EXITED NOVEMBER STAFF',
+        'Employee ID': null,
+        'Sales ID': '888',
+        'New Items Sale': '400',
+        'Old Items Sale': '0',
+        'Other Items Sale': '0',
+      },
+    },
+  ];
+
+  // 1. Default validation: Archna valid; Sandeep & Sonali flagged as NEW candidates (0 false duplicates!); Exited staff excluded
+  const defaultRes = validateImportBatch({
+    periodStart: '2026-11-01',
+    periodEnd: '2026-11-01',
+    rawTotalRows: 4,
+    skippedBlankRows: 0,
+    skippedSummaryRows: 0,
+    rows,
+    mapping,
+    branches: BRANCHES,
+    employees: collisionMaster,
+    publishedIncentives: [],
+  });
+
+  assert.equal(defaultRes.metrics.duplicateInFileRecords, 0);
+  assert.equal(defaultRes.metrics.publishableRows, 1);
+  assert.equal(defaultRes.metrics.totalIncentivePaise, 10_000);
+  assert.equal(defaultRes.newEmployeeCandidates.length, 2);
+  assert.ok(defaultRes.newEmployeeCandidates.some((c) => c.salesmanNo === '78'));
+  assert.ok(defaultRes.newEmployeeCandidates.some((c) => c.salesmanNo === '2391'));
+
+  // 2. With collision-safe registered candidates (SALES_78, SALES_2391) + includeInactiveEmployees: true -> ALL 4 rows publish & ₹1,000 matches!
+  const updatedMaster: Employee[] = [
+    ...collisionMaster,
+    {
+      ...EMPLOYEES[0],
+      employeeId: 'SALES_78',
+      saleId: '78',
+      loginId: 'HOMSALES_78',
+      fullName: 'Sandeep Ashok Magar',
+      branchId: 'BARAMATI_MIDC',
+      branchName: 'BARAMATI MIDC',
+      status: 'ACTIVE',
+    },
+    {
+      ...EMPLOYEES[0],
+      employeeId: 'SALES_2391',
+      saleId: '2391',
+      loginId: 'HOMSALES_2391',
+      fullName: 'Sonali Rohidas Shinde',
+      branchId: 'BARAMATI_MIDC',
+      branchName: 'BARAMATI MIDC',
+      status: 'ACTIVE',
+    },
+  ];
+
+  const fullRes = validateImportBatch({
+    periodStart: '2026-11-01',
+    periodEnd: '2026-11-01',
+    rawTotalRows: 4,
+    skippedBlankRows: 0,
+    skippedSummaryRows: 0,
+    rows,
+    mapping,
+    branches: BRANCHES,
+    employees: updatedMaster,
+    publishedIncentives: [],
+    includeInactiveEmployees: true,
+  });
+
+  assert.equal(fullRes.metrics.invalidRows, 0);
+  assert.equal(fullRes.metrics.duplicateInFileRecords, 0);
+  assert.equal(fullRes.metrics.publishableRows, 4);
+  assert.equal(fullRes.metrics.totalIncentivePaise, 100_000);
+  assert.equal(fullRes.metrics.sheetTotalIncentivePaise, 100_000);
+
+  // 3. Verify syncMastersFromErpRows allocates SALES_<id> on EMP ID collision rather than silently skipping
+  const serviceSrc = fs.readFileSync(
+    path.resolve(process.cwd(), 'src/services/incentiveService.ts'),
+    'utf-8',
+  );
+  assert.ok(serviceSrc.includes('SALES_${cleanSaleId}'));
+});
 

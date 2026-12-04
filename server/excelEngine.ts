@@ -328,15 +328,149 @@ function isSummaryRowMarker(val: string | number | null | undefined): boolean {
   );
 }
 
+function parseCsvTextToMatrix(csvText: string): string[][] {
+  const cleaned = csvText.charCodeAt(0) === 0xfeff ? csvText.slice(1) : csvText;
+  const rows: string[][] = [];
+  let currentRow: string[] = [];
+  let currentField = '';
+  let inQuotes = false;
+
+  for (let i = 0; i < cleaned.length; i += 1) {
+    const ch = cleaned[i];
+    if (inQuotes) {
+      if (ch === '"') {
+        if (cleaned[i + 1] === '"') {
+          currentField += '"';
+          i += 1;
+        } else {
+          inQuotes = false;
+        }
+      } else {
+        currentField += ch;
+      }
+    } else if (ch === '"') {
+      inQuotes = true;
+    } else if (ch === ',') {
+      currentRow.push(currentField.trim());
+      currentField = '';
+    } else if (ch === '\r') {
+      if (cleaned[i + 1] === '\n') i += 1;
+      currentRow.push(currentField.trim());
+      if (currentRow.some((cell) => cell.length > 0)) {
+        rows.push(currentRow);
+      }
+      currentRow = [];
+      currentField = '';
+    } else if (ch === '\n') {
+      currentRow.push(currentField.trim());
+      if (currentRow.some((cell) => cell.length > 0)) {
+        rows.push(currentRow);
+      }
+      currentRow = [];
+      currentField = '';
+    } else {
+      currentField += ch;
+    }
+  }
+
+  currentRow.push(currentField.trim());
+  if (currentRow.some((cell) => cell.length > 0)) {
+    rows.push(currentRow);
+  }
+  return rows;
+}
+
+function isBlankCellValue(val: string | number | null | undefined): boolean {
+  if (val === null || val === undefined) return true;
+  return String(val).trim() === '';
+}
+
+function parseLooseNumericValue(val: string | number | null | undefined): number | null {
+  if (val === null || val === undefined) return null;
+  if (typeof val === 'number') return Number.isFinite(val) ? val : null;
+  const cleaned = String(val).replace(/[₹,\s]/g, '').trim();
+  if (!cleaned) return null;
+  const num = Number(cleaned);
+  return Number.isFinite(num) ? num : null;
+}
+
+function autoCorrectSwappedSaleColumns(
+  rows: ParsedExcelRow[],
+  mapping: ExcelColumnMapping,
+): string[] {
+  if (rows.length === 0) return [];
+  const swappedSections: string[] = [];
+
+  const sections: Array<{
+    label: string;
+    amtKey: 'saleAmt1' | 'saleAmt2' | 'saleAmt3';
+    qtyKey: 'saleQty1' | 'saleQty2' | 'saleQty3';
+    incKey: 'component1' | 'component2' | 'component3';
+  }> = [
+    { label: 'New Items Sale', amtKey: 'saleAmt1', qtyKey: 'saleQty1', incKey: 'component1' },
+    { label: 'Old Items Sale', amtKey: 'saleAmt2', qtyKey: 'saleQty2', incKey: 'component2' },
+    { label: 'Other Items Sale', amtKey: 'saleAmt3', qtyKey: 'saleQty3', incKey: 'component3' },
+  ];
+
+  for (const sec of sections) {
+    const amtCol = mapping[sec.amtKey];
+    const qtyCol = mapping[sec.qtyKey];
+    const incCol = mapping[sec.incKey];
+    if (!amtCol || !qtyCol) continue;
+
+    let absAmtSum = 0;
+    let absQtySum = 0;
+    let absIncSum = 0;
+
+    for (const r of rows) {
+      const a = parseLooseNumericValue(r.raw[amtCol]);
+      const q = parseLooseNumericValue(r.raw[qtyCol]);
+      const inc = incCol ? parseLooseNumericValue(r.raw[incCol]) : null;
+      if (a !== null) absAmtSum += Math.abs(a);
+      if (q !== null) absQtySum += Math.abs(q);
+      if (inc !== null) absIncSum += Math.abs(inc);
+    }
+
+    // In apparel retail ERP exports, Sale Amount (INR) is orders of magnitude larger than Sale Quantity (pcs).
+    // If the column labeled "Sale Quantity" sums to >= 15x the column labeled "Sale Amount",
+    // the two columns were pasted in (Qty, Amt) order under (Amt, Qty) headers — swap automatically!
+    const clearlySwapped =
+      (absAmtSum > 0 && absQtySum > 0 && absQtySum / absAmtSum >= 15) ||
+      (absAmtSum === 0 && absQtySum > 0 && absIncSum > 0 && absQtySum > absIncSum * 5);
+
+    if (clearlySwapped) {
+      mapping[sec.amtKey] = qtyCol;
+      mapping[sec.qtyKey] = amtCol;
+      swappedSections.push(sec.label);
+    }
+  }
+
+  return swappedSections;
+}
+
 export async function parseExcelBuffer(
   buffer: Buffer,
   fileName: string,
   requestedSheet?: string,
 ): Promise<ExcelParseResponse> {
   const fileSha256 = crypto.createHash('sha256').update(buffer).digest('hex');
+  const isZipBuffer = buffer.length >= 2 && buffer[0] === 0x50 && buffer[1] === 0x4b;
+  const isCsvFile = fileName.toLowerCase().endsWith('.csv') || !isZipBuffer;
 
   const workbook = new ExcelJS.Workbook();
-  await workbook.xlsx.load(buffer as unknown as ArrayBuffer);
+  if (isCsvFile) {
+    const csvText = buffer.toString('utf8');
+    const matrix = parseCsvTextToMatrix(csvText);
+    if (matrix.length === 0) {
+      throw new Error('The uploaded CSV file is empty.');
+    }
+    const ws = workbook.addWorksheet('CSV Sheet');
+    for (const r of matrix) {
+      ws.addRow(r.map((cell) => (cell === '' ? null : cell)));
+    }
+  } else {
+    await workbook.xlsx.load(buffer as unknown as ArrayBuffer);
+  }
 
   const availableSheets = workbook.worksheets.map((ws) => ws.name);
   if (availableSheets.length === 0) {
@@ -386,6 +520,18 @@ export async function parseExcelBuffer(
   let skippedBlankRows = 0;
   let skippedSummaryRows = 0;
 
+  const numericMappedCols = [
+    suggestedMapping.component1,
+    suggestedMapping.component2,
+    suggestedMapping.component3,
+    suggestedMapping.saleAmt1,
+    suggestedMapping.saleQty1,
+    suggestedMapping.saleAmt2,
+    suggestedMapping.saleQty2,
+    suggestedMapping.saleAmt3,
+    suggestedMapping.saleQty3,
+  ].filter((c): c is string => Boolean(c));
+
   for (let rowIdx = headerRowNumber + 1; rowIdx <= worksheet.rowCount; rowIdx++) {
     const row = worksheet.getRow(rowIdx);
     const record: Record<string, string | number | null> = {};
@@ -402,6 +548,7 @@ export async function parseExcelBuffer(
     if (!hasAnyValue) continue;
     rawTotalRows += 1;
 
+    const dateCell = suggestedMapping.businessDate ? record[suggestedMapping.businessDate] : null;
     const empIdCell = suggestedMapping.employeeId ? record[suggestedMapping.employeeId] : null;
     const saleIdCell = suggestedMapping.saleId ? record[suggestedMapping.saleId] : null;
     const empNameCell = suggestedMapping.employeeName ? record[suggestedMapping.employeeName] : null;
@@ -411,7 +558,23 @@ export async function parseExcelBuffer(
       isSummaryRowMarker(branchCell) ||
       isSummaryRowMarker(empNameCell) ||
       isSummaryRowMarker(empIdCell) ||
-      isSummaryRowMarker(saleIdCell)
+      isSummaryRowMarker(saleIdCell) ||
+      isSummaryRowMarker(dateCell)
+    ) {
+      skippedSummaryRows += 1;
+      continue;
+    }
+
+    // Detect unlabeled Grand Total / Footer summary rows (all Date/Branch/Employee/ID columns blank, only numeric totals present)
+    const allIdentityBlank =
+      isBlankCellValue(dateCell) &&
+      isBlankCellValue(branchCell) &&
+      isBlankCellValue(empNameCell) &&
+      isBlankCellValue(empIdCell) &&
+      isBlankCellValue(saleIdCell);
+    if (
+      allIdentityBlank &&
+      numericMappedCols.some((col) => parseLooseNumericValue(record[col]) !== null)
     ) {
       skippedSummaryRows += 1;
       continue;
@@ -436,6 +599,9 @@ export async function parseExcelBuffer(
       raw: record,
     });
   }
+
+  // Auto-detect and fix per-section swapped Sale Amount / Sale Quantity columns (e.g. Qty pasted under Sale Amount header)
+  const swappedSaleSections = autoCorrectSwappedSaleColumns(rows, suggestedMapping);
 
   // If the workbook includes a Date column, derive period span directly from row Date values
   let finalImportType = periodClassification.importType;
@@ -487,6 +653,7 @@ export async function parseExcelBuffer(
     headers,
     excludedSalesColumns,
     suggestedMapping,
+    ...(swappedSaleSections.length > 0 ? { swappedSaleSections } : {}),
     totalRows: rows.length,
     rows,
   };

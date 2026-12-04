@@ -2551,7 +2551,15 @@ export async function syncMastersFromErpRows(params: {
   }
 
   const existingEmpSet = new Set<string>(
-    (params.existingEmployees || []).map((e) => sanitizeId(e.employeeId)),
+    (params.existingEmployees || []).map((e) => sanitizeId(e.employeeId).toUpperCase()),
+  );
+  const existingSaleSet = new Set<string>(
+    (params.existingEmployees || [])
+      .map((e) => (e.saleId ? sanitizeId(e.saleId).toUpperCase() : ''))
+      .filter(Boolean),
+  );
+  const existingLoginSet = new Set<string>(
+    (params.existingEmployees || []).map((e) => sanitizeId(e.loginId).toUpperCase()),
   );
 
   const opGroups: Array<
@@ -2581,19 +2589,47 @@ export async function syncMastersFromErpRows(params: {
   let employeesCreated = 0;
   let loginsProvisioned = 0;
   let authProviderDisabled = false;
-  const seenEmpIds = new Set<string>();
+  const seenSaleIds = new Set<string>();
 
   for (const emp of params.missingEmployees) {
-    const employeeId = sanitizeId(emp.salesmanNo).slice(0, 64);
-    // Strict safeguard: NEVER touch existing employee records
-    if (!employeeId || seenEmpIds.has(employeeId) || existingEmpSet.has(employeeId)) continue;
-    seenEmpIds.add(employeeId);
+    const cleanSaleId = sanitizeId(emp.salesmanNo).slice(0, 40);
+    const saleKeyUpper = cleanSaleId.toUpperCase();
+    // Strict safeguard: NEVER touch existing employee records or duplicate an existing Sale ID
+    if (!cleanSaleId || seenSaleIds.has(saleKeyUpper) || existingSaleSet.has(saleKeyUpper)) continue;
+    seenSaleIds.add(saleKeyUpper);
+
+    // If another employee already uses cleanSaleId as their EMP ID, allocate a collision-safe
+    // employeeId (SALES_<saleId>) while binding saleId = cleanSaleId so future uploads match 100%.
+    let employeeId = cleanSaleId.slice(0, 64);
+    if (existingEmpSet.has(employeeId.toUpperCase())) {
+      let suffix = 1;
+      let candidateEmpId = `SALES_${cleanSaleId}`.slice(0, 64);
+      while (existingEmpSet.has(candidateEmpId.toUpperCase())) {
+        suffix += 1;
+        candidateEmpId = `SALES_${cleanSaleId}_${suffix}`.slice(0, 64);
+      }
+      employeeId = candidateEmpId;
+    }
+    existingEmpSet.add(employeeId.toUpperCase());
+    existingSaleSet.add(saleKeyUpper);
 
     const branchKey = resolveCanonicalBranchName(emp.erpBranchName);
     const branch = branchLookup[branchKey] || branchLookup[sanitizeId(branchKey).slice(0, 24)];
     if (!branch) continue;
 
-    const loginId = `HOM${employeeId}`.slice(0, 40);
+    let loginId = `HOM${employeeId}`.replace(/[^A-Z0-9_-]/gi, '').toUpperCase().slice(0, 40);
+    if (loginId.length < 3) loginId = `HOM${loginId}00`.slice(0, 40);
+    if (existingLoginSet.has(loginId)) {
+      let lSuffix = 2;
+      let altLogin = `${loginId.slice(0, 35)}_${lSuffix}`;
+      while (existingLoginSet.has(altLogin)) {
+        lSuffix += 1;
+        altLogin = `${loginId.slice(0, 35)}_${lSuffix}`;
+      }
+      loginId = altLogin;
+    }
+    existingLoginSet.add(loginId);
+
     let authUid = '';
     let credentialsProvisioned = false;
 
@@ -2607,16 +2643,21 @@ export async function syncMastersFromErpRows(params: {
           credentialsProvisioned = true;
           loginsProvisioned += 1;
         }
-      } catch {
+      } catch (provErr) {
+        const code = (provErr as { code?: string })?.code || '';
+        if (code === 'auth/too-many-requests') {
+          authProviderDisabled = true;
+        }
         // Keep Firestore registration resilient even if individual auth provisioning fails
       }
     }
 
     const empDoc: Employee = {
       employeeId,
+      saleId: cleanSaleId,
       loginId,
       authEmail: loginIdToAuthEmail(loginId),
-      fullName: toCleanTitleCase(emp.salesPersonName || `Salesman ${employeeId}`).slice(0, 120),
+      fullName: toCleanTitleCase(emp.salesPersonName || `Salesman ${cleanSaleId}`).slice(0, 120),
       branchId: branch.branchId,
       branchName: branch.branchName,
       designation: emp.isSmplCandidate ? 'Sales Executive (SMPL)' : 'Sales Executive',
@@ -3163,15 +3204,21 @@ export async function publishApprovedBatch(params: {
   };
 
   try {
-    // Fetch current published records + visibility settings to enforce overlap protection & month visibility
-    const [existingPublishedList, visibilitySettings] = await Promise.all([
-      listAllPublishedIncentives(),
-      fetchPortalVisibilitySettings(),
-    ]);
+    // Fetch current published records, visibility settings, and any existing versions/notifications for this batch in parallel
+    const [existingPublishedList, visibilitySettings, existingBatchVersionsSnap, existingBatchNotifsSnap] =
+      await Promise.all([
+        listAllPublishedIncentives(),
+        fetchPortalVisibilitySettings(),
+        getDocs(query(collection(db, 'incentive_versions'), where('batchId', '==', lockedBatch.batchId))),
+        getDocs(query(collection(db, 'notifications'), where('batchId', '==', lockedBatch.batchId))),
+      ]);
     const publishedMap = new Map<string, PublishedIncentive>();
     for (const rec of existingPublishedList) {
       publishedMap.set(rec.recordId, rec);
     }
+    const existingVersionIds = new Set<string>(existingBatchVersionsSnap.docs.map((d) => d.id));
+    const existingNotifIds = new Set<string>(existingBatchNotifsSnap.docs.map((d) => d.id));
+    const queuedNotifIds = new Set<string>();
 
     const batchImportType: ImportType = lockedBatch.importType || 'DAILY';
     const batchPeriodStart = lockedBatch.periodStart || lockedBatch.businessDate;
@@ -3230,8 +3277,8 @@ export async function publishApprovedBatch(params: {
       const businessDate = rowImportType === 'DAILY' ? rowStart : rowEnd;
       const monthKey = rowStart.slice(0, 7);
 
-      const existingSnap = await getDoc(doc(db, 'published_incentives', recordId));
-      const existingRec = existingSnap.exists() ? (existingSnap.data() as PublishedIncentive) : null;
+      // O(1) in-memory lookup from full pre-fetched publishedMap (avoids thousands of sequential getDoc calls on 5,000+ row batches)
+      const existingRec = publishedMap.get(recordId) || null;
 
       // Retry idempotency: if this exact batch already wrote this record in a previous partial attempt, skip rewriting record/version
       const alreadyAppliedByThisBatch = existingRec?.batchId === lockedBatch.batchId;
@@ -3293,8 +3340,8 @@ export async function publishApprovedBatch(params: {
           });
 
           const deterministicVerId = getDeterministicVersionId(recordId, lockedBatch.batchId);
-          const existingVerSnap = await getDoc(doc(db, 'incentive_versions', deterministicVerId));
-          if (!existingVerSnap.exists()) {
+          if (!existingVersionIds.has(deterministicVerId)) {
+            existingVersionIds.add(deterministicVerId);
             pendingSets.push({
               ref: doc(db, 'incentive_versions', deterministicVerId),
               data: { ...versionSnapshot, versionId: deterministicVerId },
@@ -3368,14 +3415,14 @@ export async function publishApprovedBatch(params: {
         affectedSummaryKeys.set(`${emp.employeeId}_${monthKey}`, { employee: emp, monthKey });
       }
 
-      // Deterministic notification ID: prevents duplicate notifications on retry
+      // Deterministic notification ID: 1 notification per unique employee per batch (prevents duplicates & eliminates 5,000+ reads)
       const notifId = getDeterministicNotificationId(lockedBatch.batchId, emp.employeeId);
-      const existingNotifSnap = await getDoc(doc(db, 'notifications', notifId));
-      if (!existingNotifSnap.exists()) {
+      if (!existingNotifIds.has(notifId) && !queuedNotifIds.has(notifId)) {
+        queuedNotifIds.add(notifId);
         const periodText =
-          rowImportType === 'DAILY'
-            ? formatShortDate(rowStart)
-            : `${formatShortDate(rowStart)} to ${formatShortDate(rowEnd)}`;
+          batchPeriodStart === batchPeriodEnd
+            ? formatShortDate(batchPeriodStart)
+            : `${formatShortDate(batchPeriodStart)} to ${formatShortDate(batchPeriodEnd)}`;
         const typeLabel = formatImportTypeLabel(rowImportType);
 
         const notif: EmployeeNotification = {
@@ -3391,8 +3438,8 @@ export async function publishApprovedBatch(params: {
               ? `Your ${typeLabel.toLowerCase()} for ${periodText} has been revised and published.`
               : `Your ${typeLabel.toLowerCase()} for ${periodText} is now available in your statement.`,
           importType: rowImportType,
-          periodStart: rowStart,
-          periodEnd: rowEnd,
+          periodStart: batchPeriodStart,
+          periodEnd: batchPeriodEnd,
           businessDate,
           batchId: lockedBatch.batchId,
           read: false,

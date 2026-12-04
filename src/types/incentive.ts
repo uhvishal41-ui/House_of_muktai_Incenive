@@ -371,6 +371,7 @@ export interface ExcelParseResponse {
   headers: string[];
   excludedSalesColumns: string[];
   suggestedMapping: ExcelColumnMapping;
+  swappedSaleSections?: string[];
   totalRows: number;
   rows: ParsedExcelRow[];
 }

@@ -159,6 +159,14 @@ service cloud.firestore {
       return !(key in data) || ((data[key] is int || data[key] is float) && data[key] >= 0);
     }
 
+    function isOptionalInt(data, key) {
+      return !(key in data) || data[key] is int;
+    }
+
+    function isOptionalNumber(data, key) {
+      return !(key in data) || (data[key] is int || data[key] is float);
+    }
+
     function isValidImportType(val) {
       return val == 'DAILY' || val == 'MONTHLY' || val == 'CUSTOM_PERIOD';
     }
@@ -384,9 +392,9 @@ service cloud.firestore {
         && isOptionalNonNegInt(data, 'branchTransferRows')
         && isOptionalNonNegInt(data, 'skippedBlankRows')
         && isOptionalNonNegInt(data, 'skippedSummaryRows')
-        && data.totalIncentivePaise is int && data.totalIncentivePaise >= 0
-        && isOptionalNonNegInt(data, 'totalSaleAmtPaise')
-        && isOptionalNonNegNumber(data, 'totalSaleQty')
+        && data.totalIncentivePaise is int
+        && isOptionalInt(data, 'totalSaleAmtPaise')
+        && isOptionalNumber(data, 'totalSaleQty')
         && (!('componentLabels' in data) || isValidComponentLabels(data.componentLabels))
         && isNonEmptyString(data.uploadedByUid, 128)
         && isNonEmptyString(data.uploadedByEmail, 180)
@@ -428,19 +436,19 @@ service cloud.firestore {
         && isOptionalString(data, 'employeeName', 120)
         && isOptionalString(data, 'branchId', 64)
         && isOptionalString(data, 'branchName', 120)
-        && data.component1Paise is int && data.component1Paise >= 0
-        && data.component2Paise is int && data.component2Paise >= 0
-        && data.component3Paise is int && data.component3Paise >= 0
+        && data.component1Paise is int
+        && data.component2Paise is int
+        && data.component3Paise is int
         && data.totalPaise is int
         && data.totalPaise == data.component1Paise + data.component2Paise + data.component3Paise
-        && isOptionalNonNegInt(data, 'saleAmt1Paise')
-        && isOptionalNonNegNumber(data, 'saleQty1')
-        && isOptionalNonNegInt(data, 'saleAmt2Paise')
-        && isOptionalNonNegNumber(data, 'saleQty2')
-        && isOptionalNonNegInt(data, 'saleAmt3Paise')
-        && isOptionalNonNegNumber(data, 'saleQty3')
-        && isOptionalNonNegInt(data, 'totalSaleAmtPaise')
-        && isOptionalNonNegNumber(data, 'totalSaleQty')
+        && isOptionalInt(data, 'saleAmt1Paise')
+        && isOptionalNumber(data, 'saleQty1')
+        && isOptionalInt(data, 'saleAmt2Paise')
+        && isOptionalNumber(data, 'saleQty2')
+        && isOptionalInt(data, 'saleAmt3Paise')
+        && isOptionalNumber(data, 'saleQty3')
+        && isOptionalInt(data, 'totalSaleAmtPaise')
+        && isOptionalNumber(data, 'totalSaleQty')
         && (
           data.validationStatus == 'VALID'
           || data.validationStatus == 'ERROR'
@@ -503,19 +511,19 @@ service cloud.firestore {
         && isNonEmptyString(data.component1Label, 80)
         && isNonEmptyString(data.component2Label, 80)
         && isNonEmptyString(data.component3Label, 80)
-        && data.component1Paise is int && data.component1Paise >= 0
-        && data.component2Paise is int && data.component2Paise >= 0
-        && data.component3Paise is int && data.component3Paise >= 0
+        && data.component1Paise is int
+        && data.component2Paise is int
+        && data.component3Paise is int
         && data.totalPaise is int
         && data.totalPaise == data.component1Paise + data.component2Paise + data.component3Paise
-        && isOptionalNonNegInt(data, 'saleAmt1Paise')
-        && isOptionalNonNegNumber(data, 'saleQty1')
-        && isOptionalNonNegInt(data, 'saleAmt2Paise')
-        && isOptionalNonNegNumber(data, 'saleQty2')
-        && isOptionalNonNegInt(data, 'saleAmt3Paise')
-        && isOptionalNonNegNumber(data, 'saleQty3')
-        && isOptionalNonNegInt(data, 'totalSaleAmtPaise')
-        && isOptionalNonNegNumber(data, 'totalSaleQty')
+        && isOptionalInt(data, 'saleAmt1Paise')
+        && isOptionalNumber(data, 'saleQty1')
+        && isOptionalInt(data, 'saleAmt2Paise')
+        && isOptionalNumber(data, 'saleQty2')
+        && isOptionalInt(data, 'saleAmt3Paise')
+        && isOptionalNumber(data, 'saleQty3')
+        && isOptionalInt(data, 'totalSaleAmtPaise')
+        && isOptionalNumber(data, 'totalSaleQty')
         && (data.status == 'PUBLISHED' || data.status == 'SUPERSEDED')
         && data.version is int && data.version >= 1
         && isValidId(data.batchId)
@@ -554,13 +562,13 @@ service cloud.firestore {
         && isValidId(data.branchId)
         && data.previousVersion is int && data.previousVersion >= 1
         && data.newVersion is int && data.newVersion > data.previousVersion
-        && data.previousComponent1Paise is int && data.previousComponent1Paise >= 0
-        && data.previousComponent2Paise is int && data.previousComponent2Paise >= 0
-        && data.previousComponent3Paise is int && data.previousComponent3Paise >= 0
+        && data.previousComponent1Paise is int
+        && data.previousComponent2Paise is int
+        && data.previousComponent3Paise is int
         && data.previousTotalPaise is int && data.previousTotalPaise == data.previousComponent1Paise + data.previousComponent2Paise + data.previousComponent3Paise
-        && data.newComponent1Paise is int && data.newComponent1Paise >= 0
-        && data.newComponent2Paise is int && data.newComponent2Paise >= 0
-        && data.newComponent3Paise is int && data.newComponent3Paise >= 0
+        && data.newComponent1Paise is int
+        && data.newComponent2Paise is int
+        && data.newComponent3Paise is int
         && data.newTotalPaise is int && data.newTotalPaise == data.newComponent1Paise + data.newComponent2Paise + data.newComponent3Paise
         && isNonEmptyString(data.correctionReason, 300)
         && isValidId(data.batchId)
@@ -590,18 +598,18 @@ service cloud.firestore {
         && isNonEmptyString(data.branchName, 120)
         && data.monthKey is string && data.monthKey.size() == 7 && data.monthKey.matches('^[0-9]{4}-[0-9]{2}$')
         && (!('sourceType' in data) || data.sourceType == 'DAILY_AGGREGATE' || data.sourceType == 'MONTHLY_RECORD' || data.sourceType == 'NO_DATA')
-        && data.component1TotalPaise is int && data.component1TotalPaise >= 0
-        && data.component2TotalPaise is int && data.component2TotalPaise >= 0
-        && data.component3TotalPaise is int && data.component3TotalPaise >= 0
+        && data.component1TotalPaise is int
+        && data.component2TotalPaise is int
+        && data.component3TotalPaise is int
         && data.grandTotalPaise is int && data.grandTotalPaise == data.component1TotalPaise + data.component2TotalPaise + data.component3TotalPaise
-        && isOptionalNonNegInt(data, 'saleAmt1TotalPaise')
-        && isOptionalNonNegNumber(data, 'saleQty1Total')
-        && isOptionalNonNegInt(data, 'saleAmt2TotalPaise')
-        && isOptionalNonNegNumber(data, 'saleQty2Total')
-        && isOptionalNonNegInt(data, 'saleAmt3TotalPaise')
-        && isOptionalNonNegNumber(data, 'saleQty3Total')
-        && isOptionalNonNegInt(data, 'totalSaleAmtPaise')
-        && isOptionalNonNegNumber(data, 'totalSaleQty')
+        && isOptionalInt(data, 'saleAmt1TotalPaise')
+        && isOptionalNumber(data, 'saleQty1Total')
+        && isOptionalInt(data, 'saleAmt2TotalPaise')
+        && isOptionalNumber(data, 'saleQty2Total')
+        && isOptionalInt(data, 'saleAmt3TotalPaise')
+        && isOptionalNumber(data, 'saleQty3Total')
+        && isOptionalInt(data, 'totalSaleAmtPaise')
+        && isOptionalNumber(data, 'totalSaleQty')
         && data.publishedDaysCount is int && data.publishedDaysCount >= 0
         && isOptionalBool(data, 'employeeVisible')
         && isNonEmptyString(data.updatedAt, 40);
@@ -670,7 +678,7 @@ service cloud.firestore {
         && isNonEmptyString(data.employeeName, 120)
         && isValidId(data.branchId)
         && isNonEmptyString(data.branchName, 120)
-        && data.grossIncentivePaise is int && data.grossIncentivePaise >= 0
+        && data.grossIncentivePaise is int
         && data.adjustmentsNetPaise is int
         && data.netPayablePaise is int
         && (data.status == 'UNPAID' || data.status == 'APPROVED' || data.status == 'PAID')

@@ -103,8 +103,8 @@ const upload = multer({
   },
   fileFilter: (_req, file, cb) => {
     const ext = path.extname(file.originalname).toLowerCase();
-    if (ext !== '.xlsx') {
-      cb(new Error('Only .xlsx Excel workbooks are permitted.'));
+    if (ext !== '.xlsx' && ext !== '.csv') {
+      cb(new Error('Only .xlsx Excel workbooks or .csv files are permitted.'));
       return;
     }
     cb(null, true);
@@ -124,7 +124,7 @@ const errorReportSchema = z.object({
       validationStatus: z.string().max(40),
       errorMessage: z.string().max(400),
     }),
-  ).max(5000),
+  ).max(25000),
 });
 
 const sampleTemplateSchema = z.object({
@@ -172,7 +172,7 @@ const validateImportSchema = z.object({
         })
         .passthrough(),
     )
-    .max(5000),
+    .max(25000),
   branches: z
     .array(
       z
@@ -205,9 +205,10 @@ const validateImportSchema = z.object({
         })
         .passthrough(),
     )
-    .max(20000),
+    .max(50000),
   overlapResolutionMode: z.enum(['BLOCK', 'SKIP_OVERLAP', 'RECONCILE_SUPERSEDE']).optional(),
   overlapReconcileReason: z.string().max(240).optional(),
+  includeInactiveEmployees: z.boolean().optional(),
   overrides: z.record(
     z.string(),
     z.object({
@@ -499,14 +500,25 @@ export function createApiRouter(authMiddleware = verifyFirebaseBearerToken) {
     async (req: AuthenticatedRequest, res) => {
       try {
         if (!req.file) {
-          res.status(400).json({ error: 'Please attach a valid .xlsx Excel file.' });
+          res.status(400).json({ error: 'Please attach a valid .xlsx Excel or .csv file.' });
           return;
         }
 
-        // Verify ZIP/XLSX magic header bytes (PK\x03\x04)
+        const ext = path.extname(req.file.originalname).toLowerCase();
         const buf = req.file.buffer;
-        if (buf.length < 4 || buf[0] !== 0x50 || buf[1] !== 0x4b) {
-          res.status(400).json({ error: 'Uploaded file is not a valid .xlsx workbook.' });
+        if (ext === '.xlsx') {
+          // Verify ZIP/XLSX magic header bytes (PK\x03\x04)
+          if (buf.length < 4 || buf[0] !== 0x50 || buf[1] !== 0x4b) {
+            res.status(400).json({ error: 'Uploaded file is not a valid .xlsx workbook.' });
+            return;
+          }
+        } else if (ext === '.csv') {
+          if (buf.length === 0) {
+            res.status(400).json({ error: 'Uploaded .csv file is empty.' });
+            return;
+          }
+        } else {
+          res.status(400).json({ error: 'Only .xlsx Excel workbooks or .csv files are permitted.' });
           return;
         }
 
@@ -555,6 +567,7 @@ export function createApiRouter(authMiddleware = verifyFirebaseBearerToken) {
           publishedIncentives: body.publishedIncentives as unknown as PublishedIncentive[],
           overlapResolutionMode: body.overlapResolutionMode,
           overlapReconcileReason: body.overlapReconcileReason,
+          includeInactiveEmployees: body.includeInactiveEmployees,
           overrides: numericOverrides,
         });
 
@@ -850,7 +863,7 @@ export function createExpressApp(authMiddleware = verifyFirebaseBearerToken) {
     }),
   );
 
-  app.use(express.json({ limit: '15mb' }));
+  app.use(express.json({ limit: '30mb' }));
 
   const apiLimiter = rateLimit({
     windowMs: 60 * 1000,

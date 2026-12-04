@@ -103,6 +103,8 @@ export function ExcelImportWorkflow({
     {},
   );
   const [rowFilter, setRowFilter] = useState<FilterMode>('ALL');
+  const [previewLimit, setPreviewLimit] = useState<number>(150);
+  const [includeInactiveEmployees, setIncludeInactiveEmployees] = useState<boolean>(false);
   const [stagedBatch, setStagedBatch] = useState<{
     batch: ImportBatch;
     rows: ImportBatchRow[];
@@ -155,6 +157,7 @@ export function ExcelImportWorkflow({
       overrides,
       overlapResolutionMode,
       overlapReconcileReason,
+      includeInactiveEmployees,
     });
   }, [
     parsed,
@@ -168,7 +171,102 @@ export function ExcelImportWorkflow({
     overrides,
     overlapResolutionMode,
     overlapReconcileReason,
+    includeInactiveEmployees,
   ]);
+
+  // Detailed breakdown of why any uploaded row is not yet in Publishable Rows (with exact ₹ & employee summary)
+  const excludedRowsBreakdown = useMemo(() => {
+    if (!validation) return null;
+    const buckets = {
+      unregistered: { count: 0, paise: 0 },
+      inactive: { count: 0, paise: 0 },
+      transfers: { count: 0, paise: 0 },
+      duplicatesInFile: { count: 0, paise: 0 },
+      alreadyPublished: { count: 0, paise: 0 },
+      overlaps: { count: 0, paise: 0 },
+      otherErrors: { count: 0, paise: 0 },
+      consolidated: { count: 0, paise: 0 },
+    };
+    const byEmployee = new Map<
+      string,
+      { employeeId: string; name: string; branch: string; reason: string; count: number; paise: number }
+    >();
+
+    for (const r of validation.rows) {
+      if (r.mergedIntoRowNumber !== undefined) {
+        buckets.consolidated.count += 1;
+        buckets.consolidated.paise += r.totalPaise;
+        continue;
+      }
+      const isActionable =
+        r.resolution === 'PUBLISH_NEW' ||
+        r.resolution === 'CORRECTION' ||
+        r.resolution === 'SUPERSEDE_CONFLICTS';
+      if (isActionable) continue;
+
+      let reasonLabel = 'Validation Error';
+      if (r.validationStatus === 'BRANCH_TRANSFER') {
+        buckets.transfers.count += 1;
+        buckets.transfers.paise += r.totalPaise;
+        reasonLabel = 'Pending Branch Transfer';
+      } else if (r.validationStatus === 'DUPLICATE_IN_FILE') {
+        buckets.duplicatesInFile.count += 1;
+        buckets.duplicatesInFile.paise += r.totalPaise;
+        reasonLabel = 'Duplicate Date + Employee in File';
+      } else if (r.validationStatus === 'EXISTS_PUBLISHED') {
+        buckets.alreadyPublished.count += 1;
+        buckets.alreadyPublished.paise += r.totalPaise;
+        reasonLabel = 'Already Published';
+      } else if (r.validationStatus === 'PERIOD_OVERLAP') {
+        buckets.overlaps.count += 1;
+        buckets.overlaps.paise += r.totalPaise;
+        reasonLabel = 'Period Overlap Conflict';
+      } else if (r.isNewCandidate) {
+        buckets.unregistered.count += 1;
+        buckets.unregistered.paise += r.totalPaise;
+        reasonLabel = r.isSmplCandidate ? 'Unregistered SMPL Account' : 'Unregistered Staff';
+      } else if (r.errorMessage.includes('is INACTIVE')) {
+        buckets.inactive.count += 1;
+        buckets.inactive.paise += r.totalPaise;
+        reasonLabel = 'Inactive / Exited in Master';
+      } else {
+        buckets.otherErrors.count += 1;
+        buckets.otherErrors.paise += r.totalPaise;
+        reasonLabel = r.errorMessage || 'Validation Error';
+      }
+
+      const key = `${r.employeeId || 'UNKNOWN'}__${reasonLabel}`;
+      const prev = byEmployee.get(key);
+      if (prev) {
+        prev.count += 1;
+        prev.paise += r.totalPaise;
+      } else {
+        byEmployee.set(key, {
+          employeeId: r.employeeId || '—',
+          name: r.employeeName || r.excelEmployeeName || 'Unknown',
+          branch: r.branchName || r.branchCodeRaw || '—',
+          reason: reasonLabel,
+          count: 1,
+          paise: r.totalPaise,
+        });
+      }
+    }
+
+    const totalExcludedRows =
+      buckets.unregistered.count +
+      buckets.inactive.count +
+      buckets.transfers.count +
+      buckets.duplicatesInFile.count +
+      buckets.alreadyPublished.count +
+      buckets.overlaps.count +
+      buckets.otherErrors.count;
+
+    const topEmployees = Array.from(byEmployee.values()).sort(
+      (a, b) => b.count - a.count || Math.abs(b.paise) - Math.abs(a.paise),
+    );
+
+    return { buckets, totalExcludedRows, topEmployees };
+  }, [validation]);
 
   // Initialize explicit Super Admin status selections (defaults to ACTIVE unless Super Admin chooses INACTIVE)
   useEffect(() => {
@@ -335,10 +433,11 @@ export function ExcelImportWorkflow({
   };
 
   const processUploadedFile = async (file: File) => {
-    if (!file.name.toLowerCase().endsWith('.xlsx')) {
+    const lowerName = file.name.toLowerCase();
+    if (!lowerName.endsWith('.xlsx') && !lowerName.endsWith('.csv')) {
       setFeedback({
         type: 'err',
-        text: 'Only .xlsx Excel workbooks are supported. Please upload a valid ERP .xlsx file.',
+        text: 'Only .xlsx Excel workbooks or .csv files are supported. Please upload a valid .xlsx or .csv incentive file.',
       });
       return;
     }
@@ -352,6 +451,8 @@ export function ExcelImportWorkflow({
     setManualPeriodApplied(null);
     setCandidateStatuses({});
     setSelectedSaleIdLinks({});
+    setPreviewLimit(150);
+    setIncludeInactiveEmployees(false);
 
     try {
       const headers = await getBearerHeader();
@@ -366,12 +467,17 @@ export function ExcelImportWorkflow({
 
       const data = await resp.json();
       if (!resp.ok) {
-        throw new Error(data.error || 'Excel parsing failed.');
+        throw new Error(data.error || 'File parsing failed.');
       }
 
       const parsedResp = data as ExcelParseResponse;
       setParsed(parsedResp);
       setMapping(parsedResp.suggestedMapping);
+
+      const swappedNote =
+        parsedResp.swappedSaleSections && parsedResp.swappedSaleSections.length > 0
+          ? ` Auto-aligned swapped Sale Amount / Sale Quantity columns in ${parsedResp.swappedSaleSections.join(' & ')} so totals match.`
+          : '';
 
       if (parsedResp.dateValidationError) {
         const salesNote =
@@ -380,7 +486,7 @@ export function ExcelImportWorkflow({
             : '';
         setFeedback({
           type: 'warn',
-          text: `${parsedResp.totalRows} employee row(s) parsed cleanly.${salesNote} No Date column was found in this Excel sheet — select the Upload Date below (or map your Date column) to continue.`,
+          text: `${parsedResp.totalRows} employee row(s) parsed cleanly.${swappedNote}${salesNote} No Date column was found in this sheet — select the Upload Date below (or map your Date column) to continue.`,
         });
       } else {
         const skippedParts: string[] = [];
@@ -403,7 +509,7 @@ export function ExcelImportWorkflow({
 
         setFeedback({
           type: parsedResp.excludedSalesColumns.length > 0 ? 'warn' : 'ok',
-          text: `Detected template date(s): ${dateSpanLabel} · ${parsedResp.totalRows} employee rows parsed.${skippedNote}${salesNote}`,
+          text: `Detected template date(s): ${dateSpanLabel} · ${parsedResp.totalRows} employee rows parsed.${skippedNote}${swappedNote}${salesNote}`,
         });
       }
     } catch (err) {
@@ -707,6 +813,7 @@ export function ExcelImportWorkflow({
           ),
           overlapResolutionMode,
           overlapReconcileReason,
+          includeInactiveEmployees,
         }),
       });
       const backendValidation = await verifyResp.json();
@@ -891,7 +998,7 @@ export function ExcelImportWorkflow({
               Incentive Excel Upload
             </h2>
             <p className="text-xs text-slate-500 mt-0.5">
-              Each row uploads strictly by its <strong className="text-slate-700">Date</strong> column in the Excel template (.xlsx)
+              Each row uploads strictly by its <strong className="text-slate-700">Date</strong> column in your incentive template (.xlsx or .csv)
             </p>
           </div>
           <div className="inline-flex flex-wrap items-center gap-1.5 p-1 rounded-xl bg-slate-100/90 border border-slate-200/80 self-start lg:self-auto">
@@ -907,10 +1014,10 @@ export function ExcelImportWorkflow({
 
             <label className="h-8 px-3.5 rounded-lg bg-[#0F1F3D] hover:bg-[#162B50] text-white text-xs font-semibold inline-flex items-center gap-1.5 whitespace-nowrap cursor-pointer transition-colors">
               <Upload className="w-3.5 h-3.5 text-[#DFC27D]" />
-              <span>{busy ? 'Processing...' : 'Upload .xlsx'}</span>
+              <span>{busy ? 'Processing...' : 'Upload .xlsx / .csv'}</span>
               <input
                 type="file"
-                accept=".xlsx"
+                accept=".xlsx,.csv"
                 disabled={busy}
                 onChange={handleFileUpload}
                 className="hidden"
@@ -957,21 +1064,22 @@ export function ExcelImportWorkflow({
           </div>
           <h3 className="text-sm sm:text-base font-semibold text-[#0F1F3D]">
             {isDragging
-              ? 'Drop Incentive Excel Workbook (.xlsx) Here'
-              : 'Drag & Drop Incentive Sheet (.xlsx)'}
+              ? 'Drop Incentive File (.xlsx or .csv) Here'
+              : 'Drag & Drop Incentive Sheet (.xlsx or .csv)'}
           </h3>
           <p className="text-xs text-slate-500 mt-1.5 max-w-md mx-auto leading-relaxed">
-            Fill the <strong className="text-slate-700">Date</strong> column in the Excel template
-            (single date or multiple dates in one sheet). Duplicate, overlap &amp; branch-transfer
-            consolidation run automatically before staging.
+            Upload your <strong className="text-slate-700">.xlsx</strong> or{' '}
+            <strong className="text-slate-700">.csv</strong> incentive sheet (single date or full
+            month in one file). Swapped Sale Amt/Qty columns, negative returns, duplicates &amp;
+            branch transfers reconcile automatically before staging.
           </p>
           <div className="mt-5 flex flex-wrap items-center justify-center gap-2.5">
             <label className="h-9 px-4 rounded-lg bg-[#0F1F3D] hover:bg-[#162B50] text-white text-xs font-semibold inline-flex items-center gap-2 cursor-pointer transition-colors shadow-xs">
               <Upload className="w-3.5 h-3.5 text-[#DFC27D]" />
-              <span>{busy ? 'Parsing Workbook...' : 'Browse .xlsx File'}</span>
+              <span>{busy ? 'Parsing File...' : 'Browse .xlsx / .csv File'}</span>
               <input
                 type="file"
-                accept=".xlsx"
+                accept=".xlsx,.csv"
                 disabled={busy}
                 onChange={handleFileUpload}
                 className="hidden"
@@ -1206,9 +1314,14 @@ export function ExcelImportWorkflow({
                 </p>
               </div>
               <div className="p-3 rounded-lg bg-slate-50 border border-slate-200">
-                <p className="text-[11px] text-slate-500">Total Excel Rows</p>
+                <p className="text-[11px] text-slate-500">Total Sheet Data Rows</p>
                 <p className="text-sm font-semibold font-mono tabular-nums text-slate-900 mt-0.5">
-                  {validation.metrics.totalExcelRows}
+                  {parsed.totalRows}
+                  {validation.metrics.summaryRowsSkipped + validation.metrics.blankRowsSkipped > 0 && (
+                    <span className="ml-1.5 text-[10px] font-normal text-slate-500">
+                      (+{validation.metrics.summaryRowsSkipped + validation.metrics.blankRowsSkipped} footer/blank)
+                    </span>
+                  )}
                 </p>
               </div>
               <div className="p-3 rounded-lg bg-slate-50 border border-slate-200">
@@ -1311,6 +1424,247 @@ export function ExcelImportWorkflow({
                   {validation.metrics.periodOverlapWarnings}
                 </p>
               </div>
+            </div>
+
+            {/* 3-Slab Exact Figure Reconciliation Strip */}
+            <div className="pt-3 border-t border-slate-200 space-y-2.5">
+              <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
+                <span className="font-semibold text-slate-800">
+                  Exact 3-Slab Figure Reconciliation (Ready to Publish vs Full Sheet)
+                </span>
+                {validation.metrics.sheetTotalIncentivePaise !==
+                  validation.metrics.totalIncentivePaise && (
+                  <span className="text-amber-800 font-medium">
+                    Full Sheet Total:{' '}
+                    <strong className="font-mono">
+                      {formatINRFromPaise(validation.metrics.sheetTotalIncentivePaise)}
+                    </strong>{' '}
+                    · Sales{' '}
+                    <strong className="font-mono">
+                      {formatINRFromPaise(validation.metrics.sheetTotalSaleAmtPaise)}
+                    </strong>{' '}
+                    · Qty{' '}
+                    <strong className="font-mono">
+                      {formatQty(validation.metrics.sheetTotalSaleQty)}
+                    </strong>{' '}
+                    (register pending candidates / approve transfers below to match 100%)
+                  </span>
+                )}
+              </div>
+              <div className="grid grid-cols-1 md:grid-cols-4 gap-2.5 text-xs">
+                <div className="p-3 rounded-lg bg-slate-50 border border-slate-200">
+                  <p className="text-[11px] font-semibold text-slate-600">1. New Items Sale</p>
+                  <p className="text-sm font-bold font-mono tabular-nums text-[#0F1F3D] mt-0.5">
+                    {formatINRFromPaise(validation.metrics.component1TotalPaise)}
+                  </p>
+                  <p className="text-[11px] font-mono text-slate-500 mt-0.5">
+                    Sale {formatINRFromPaise(validation.metrics.saleAmt1TotalPaise)} · Qty{' '}
+                    {formatQty(validation.metrics.saleQty1Total)}
+                  </p>
+                </div>
+                <div className="p-3 rounded-lg bg-slate-50 border border-slate-200">
+                  <p className="text-[11px] font-semibold text-slate-600">2. Old Items Sale</p>
+                  <p className="text-sm font-bold font-mono tabular-nums text-[#0F1F3D] mt-0.5">
+                    {formatINRFromPaise(validation.metrics.component2TotalPaise)}
+                  </p>
+                  <p className="text-[11px] font-mono text-slate-500 mt-0.5">
+                    Sale {formatINRFromPaise(validation.metrics.saleAmt2TotalPaise)} · Qty{' '}
+                    {formatQty(validation.metrics.saleQty2Total)}
+                  </p>
+                </div>
+                <div className="p-3 rounded-lg bg-slate-50 border border-slate-200">
+                  <p className="text-[11px] font-semibold text-slate-600">3. Other Items Sale</p>
+                  <p className="text-sm font-bold font-mono tabular-nums text-[#0F1F3D] mt-0.5">
+                    {formatINRFromPaise(validation.metrics.component3TotalPaise)}
+                  </p>
+                  <p className="text-[11px] font-mono text-slate-500 mt-0.5">
+                    Sale {formatINRFromPaise(validation.metrics.saleAmt3TotalPaise)} · Qty{' '}
+                    {formatQty(validation.metrics.saleQty3Total)}
+                  </p>
+                </div>
+                <div className="p-3 rounded-lg bg-[#0F1F3D]/[0.04] border border-[#0F1F3D]/20">
+                  <p className="text-[11px] font-semibold text-[#0F1F3D]">Grand Total (Publishable)</p>
+                  <p className="text-sm font-bold font-mono tabular-nums text-[#0F1F3D] mt-0.5">
+                    {formatINRFromPaise(validation.metrics.totalIncentivePaise)}
+                  </p>
+                  <p className="text-[11px] font-mono text-slate-600 mt-0.5">
+                    Sale {formatINRFromPaise(validation.metrics.totalSaleAmtPaise)} · Qty{' '}
+                    {formatQty(validation.metrics.totalSaleQty)}
+                  </p>
+                </div>
+              </div>
+              {validation.metrics.consolidatedSameDayBranchRows > 0 && (
+                <p className="text-[11px] text-emerald-800">
+                  Auto-consolidated{' '}
+                  <strong className="font-mono">
+                    {validation.metrics.consolidatedSameDayBranchRows}
+                  </strong>{' '}
+                  same-day cross-branch entry row(s) into each employee&apos;s daily record so zero
+                  sales or returns are dropped.
+                </p>
+              )}
+
+              {/* Clear Row-Cut Diagnostic Panel: explains every single row gap between Sheet Rows & Publishable Rows */}
+              {excludedRowsBreakdown &&
+                (excludedRowsBreakdown.totalExcludedRows > 0 || includeInactiveEmployees) && (
+                  <div className="mt-2 p-3.5 rounded-lg bg-amber-50/90 border border-amber-300 space-y-2.5 text-xs text-amber-950">
+                    <div className="flex flex-wrap items-center justify-between gap-2">
+                      <div className="flex items-center gap-2">
+                        <AlertTriangle className="w-4 h-4 text-amber-700 shrink-0" />
+                        <span className="font-semibold text-amber-950">
+                          {excludedRowsBreakdown.totalExcludedRows > 0
+                            ? `Why ${excludedRowsBreakdown.totalExcludedRows} row(s) are currently excluded (${formatINRFromPaise(
+                                validation.metrics.sheetTotalIncentivePaise -
+                                  validation.metrics.totalIncentivePaise,
+                              )} difference from Full Sheet):`
+                            : 'All sheet rows are now included in Publishable Totals (100% match).'}
+                        </span>
+                      </div>
+                      {(excludedRowsBreakdown.buckets.inactive.count > 0 ||
+                        includeInactiveEmployees) && (
+                        <label className="inline-flex items-center gap-2 px-2.5 py-1 rounded-md bg-white border border-amber-400 text-[11px] font-semibold text-slate-900 cursor-pointer">
+                          <input
+                            type="checkbox"
+                            checked={includeInactiveEmployees}
+                            onChange={(e) => setIncludeInactiveEmployees(e.target.checked)}
+                            className="w-3.5 h-3.5 rounded border-slate-300 text-[#0F1F3D] cursor-pointer"
+                          />
+                          <span>
+                            Include Inactive / Exited Staff Historical Rows
+                            {excludedRowsBreakdown.buckets.inactive.count > 0
+                              ? ` (+${excludedRowsBreakdown.buckets.inactive.count} rows · ${formatINRFromPaise(
+                                  excludedRowsBreakdown.buckets.inactive.paise,
+                                )})`
+                              : ' (Active)'}
+                          </span>
+                        </label>
+                      )}
+                    </div>
+
+                    {excludedRowsBreakdown.totalExcludedRows > 0 && (
+                      <>
+                        <div className="flex flex-wrap gap-2 text-[11px]">
+                          {excludedRowsBreakdown.buckets.unregistered.count > 0 && (
+                            <button
+                              type="button"
+                              onClick={() => setRowFilter('ERROR')}
+                              className="px-2.5 py-1 rounded-md bg-white border border-amber-300 hover:bg-amber-100/60 text-amber-950 font-medium cursor-pointer"
+                            >
+                              Unregistered Staff/SMPL:{' '}
+                              <strong className="font-mono">
+                                {excludedRowsBreakdown.buckets.unregistered.count}
+                              </strong>{' '}
+                              rows ({formatINRFromPaise(excludedRowsBreakdown.buckets.unregistered.paise)})
+                            </button>
+                          )}
+                          {excludedRowsBreakdown.buckets.inactive.count > 0 && (
+                            <button
+                              type="button"
+                              onClick={() => setRowFilter('ERROR')}
+                              className="px-2.5 py-1 rounded-md bg-white border border-red-300 hover:bg-red-50 text-red-900 font-medium cursor-pointer"
+                            >
+                              Inactive Employees:{' '}
+                              <strong className="font-mono">
+                                {excludedRowsBreakdown.buckets.inactive.count}
+                              </strong>{' '}
+                              rows ({formatINRFromPaise(excludedRowsBreakdown.buckets.inactive.paise)})
+                            </button>
+                          )}
+                          {excludedRowsBreakdown.buckets.transfers.count > 0 && (
+                            <button
+                              type="button"
+                              onClick={() => setRowFilter('TRANSFER')}
+                              className="px-2.5 py-1 rounded-md bg-white border border-amber-300 hover:bg-amber-100/60 text-amber-950 font-medium cursor-pointer"
+                            >
+                              Pending Branch Transfers:{' '}
+                              <strong className="font-mono">
+                                {excludedRowsBreakdown.buckets.transfers.count}
+                              </strong>{' '}
+                              rows ({formatINRFromPaise(excludedRowsBreakdown.buckets.transfers.paise)})
+                            </button>
+                          )}
+                          {excludedRowsBreakdown.buckets.duplicatesInFile.count > 0 && (
+                            <button
+                              type="button"
+                              onClick={() => setRowFilter('DUPLICATE')}
+                              className="px-2.5 py-1 rounded-md bg-white border border-amber-300 hover:bg-amber-100/60 text-amber-950 font-medium cursor-pointer"
+                            >
+                              Duplicate in File:{' '}
+                              <strong className="font-mono">
+                                {excludedRowsBreakdown.buckets.duplicatesInFile.count}
+                              </strong>{' '}
+                              rows ({formatINRFromPaise(excludedRowsBreakdown.buckets.duplicatesInFile.paise)})
+                            </button>
+                          )}
+                          {excludedRowsBreakdown.buckets.alreadyPublished.count > 0 && (
+                            <button
+                              type="button"
+                              onClick={() => setRowFilter('DUPLICATE')}
+                              className="px-2.5 py-1 rounded-md bg-white border border-slate-300 hover:bg-slate-100 text-slate-800 font-medium cursor-pointer"
+                            >
+                              Already Published:{' '}
+                              <strong className="font-mono">
+                                {excludedRowsBreakdown.buckets.alreadyPublished.count}
+                              </strong>{' '}
+                              rows ({formatINRFromPaise(excludedRowsBreakdown.buckets.alreadyPublished.paise)})
+                            </button>
+                          )}
+                          {excludedRowsBreakdown.buckets.overlaps.count > 0 && (
+                            <button
+                              type="button"
+                              onClick={() => setRowFilter('OVERLAP')}
+                              className="px-2.5 py-1 rounded-md bg-white border border-red-300 hover:bg-red-50 text-red-900 font-medium cursor-pointer"
+                            >
+                              Period Overlaps:{' '}
+                              <strong className="font-mono">
+                                {excludedRowsBreakdown.buckets.overlaps.count}
+                              </strong>{' '}
+                              rows ({formatINRFromPaise(excludedRowsBreakdown.buckets.overlaps.paise)})
+                            </button>
+                          )}
+                          {excludedRowsBreakdown.buckets.otherErrors.count > 0 && (
+                            <button
+                              type="button"
+                              onClick={() => setRowFilter('ERROR')}
+                              className="px-2.5 py-1 rounded-md bg-white border border-red-300 hover:bg-red-50 text-red-900 font-medium cursor-pointer"
+                            >
+                              Other Validation Errors:{' '}
+                              <strong className="font-mono">
+                                {excludedRowsBreakdown.buckets.otherErrors.count}
+                              </strong>{' '}
+                              rows ({formatINRFromPaise(excludedRowsBreakdown.buckets.otherErrors.paise)})
+                            </button>
+                          )}
+                        </div>
+
+                        {excludedRowsBreakdown.topEmployees.length > 0 && (
+                          <div className="bg-white/85 border border-amber-200 rounded-md p-2.5 max-h-36 overflow-y-auto">
+                            <p className="text-[11px] font-semibold text-slate-700 mb-1">
+                              Affected Employees ({excludedRowsBreakdown.topEmployees.length}):
+                            </p>
+                            <div className="grid grid-cols-1 md:grid-cols-2 gap-1 text-[11px]">
+                              {excludedRowsBreakdown.topEmployees.slice(0, 20).map((item, i) => (
+                                <div
+                                  key={`${item.employeeId}_${item.reason}_${i}`}
+                                  className="flex items-center justify-between gap-2 px-2 py-1 rounded bg-slate-50 border border-slate-200/70"
+                                >
+                                  <span className="truncate text-slate-800">
+                                    <strong className="font-mono">{item.employeeId}</strong> ·{' '}
+                                    {item.name}{' '}
+                                    <span className="text-slate-500">({item.reason})</span>
+                                  </span>
+                                  <span className="font-mono text-slate-900 shrink-0">
+                                    {item.count}r · {formatINRFromPaise(item.paise)}
+                                  </span>
+                                </div>
+                              ))}
+                            </div>
+                          </div>
+                        )}
+                      </>
+                    )}
+                  </div>
+                )}
             </div>
           </section>
 
@@ -1829,7 +2183,7 @@ export function ExcelImportWorkflow({
                   </tr>
                 </thead>
                 <tbody className="divide-y divide-slate-100 text-xs">
-                  {filteredPreview.map((row) => (
+                  {filteredPreview.slice(0, previewLimit).map((row) => (
                     <tr key={row.rowNumber} className="hover:bg-slate-50/70">
                       <td className="py-2.5 px-3 font-mono text-slate-500">{row.rowNumber}</td>
                       <td className="py-2.5 px-3 font-mono tabular-nums text-slate-800 whitespace-nowrap">
@@ -1900,7 +2254,13 @@ export function ExcelImportWorkflow({
                         {formatINRFromPaise(row.totalPaise)}
                       </td>
                       <td className="py-2.5 px-3 min-w-[260px]">
-                        {row.validationStatus === 'VALID' && (
+                        {row.validationStatus === 'VALID' && row.mergedIntoRowNumber !== undefined && (
+                          <span className="inline-flex items-start gap-1 text-sky-800 font-medium">
+                            <CheckCircle2 className="w-3.5 h-3.5 shrink-0 mt-0.5" />
+                            <span>{row.errorMessage}</span>
+                          </span>
+                        )}
+                        {row.validationStatus === 'VALID' && row.mergedIntoRowNumber === undefined && (
                           <span className="inline-flex items-center gap-1 text-emerald-700 font-medium">
                             <CheckCircle2 className="w-3.5 h-3.5 shrink-0" />
                             Valid · Ready to publish
@@ -2004,6 +2364,33 @@ export function ExcelImportWorkflow({
                 </tbody>
               </table>
             </div>
+
+            {filteredPreview.length > previewLimit && (
+              <div className="px-6 py-3 bg-slate-50 border-t border-slate-200 flex flex-wrap items-center justify-between gap-2 text-xs text-slate-600">
+                <span>
+                  Showing first <strong className="font-mono">{previewLimit}</strong> of{' '}
+                  <strong className="font-mono">{filteredPreview.length}</strong> filtered rows
+                  (all <strong className="font-mono">{validation.metrics.publishableRows}</strong>{' '}
+                  publishable rows are included in staging &amp; totals).
+                </span>
+                <div className="flex items-center gap-2">
+                  <button
+                    type="button"
+                    onClick={() => setPreviewLimit((n) => n + 200)}
+                    className="h-8 px-3 rounded-lg border border-slate-300 bg-white hover:bg-slate-100 text-slate-800 font-medium cursor-pointer"
+                  >
+                    Show +200 More
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setPreviewLimit(filteredPreview.length)}
+                    className="h-8 px-3 rounded-lg border border-slate-300 bg-white hover:bg-slate-100 text-slate-800 font-medium cursor-pointer"
+                  >
+                    Show All ({filteredPreview.length})
+                  </button>
+                </div>
+              </div>
+            )}
 
             {/* Pre-Publish Smart Audit & Anomaly Guard (Feature #2) */}
             {!stagedBatch &&

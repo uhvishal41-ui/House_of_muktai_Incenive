@@ -112,6 +112,7 @@ export interface ValidatedImportRow {
   existingVersion?: number;
   overlapConflicts: PeriodOverlapDetail[];
   conflictingRecordIds: string[];
+  mergedIntoRowNumber?: number;
 }
 
 export interface ImportPreviewMetrics {
@@ -135,9 +136,31 @@ export interface ImportPreviewMetrics {
   supersededConflictRows: number;
   correctionRows: number;
   publishableRows: number;
+  consolidatedSameDayBranchRows: number;
+  component1TotalPaise: number;
+  component2TotalPaise: number;
+  component3TotalPaise: number;
   totalIncentivePaise: number;
+  saleAmt1TotalPaise: number;
+  saleQty1Total: number;
+  saleAmt2TotalPaise: number;
+  saleQty2Total: number;
+  saleAmt3TotalPaise: number;
+  saleQty3Total: number;
   totalSaleAmtPaise: number;
   totalSaleQty: number;
+  sheetComponent1Paise: number;
+  sheetComponent2Paise: number;
+  sheetComponent3Paise: number;
+  sheetTotalIncentivePaise: number;
+  sheetSaleAmt1Paise: number;
+  sheetSaleQty1: number;
+  sheetSaleAmt2Paise: number;
+  sheetSaleQty2: number;
+  sheetSaleAmt3Paise: number;
+  sheetSaleQty3: number;
+  sheetTotalSaleAmtPaise: number;
+  sheetTotalSaleQty: number;
 }
 
 export interface ImportValidationResult {
@@ -528,6 +551,7 @@ export function validateImportBatch(params: {
   publishedIncentives: PublishedIncentive[];
   overlapResolutionMode?: OverlapResolutionMode;
   overlapReconcileReason?: string;
+  includeInactiveEmployees?: boolean;
   overrides?: Record<number, { resolution: RowResolution; correctionReason: string }>;
 }): ImportValidationResult {
   const hasDateColumn = Boolean(params.mapping.businessDate && params.mapping.businessDate.trim());
@@ -590,10 +614,29 @@ export function validateImportBatch(params: {
     else map.set(key, [emp]);
   };
 
+  const stripZeros = (token: string): string => {
+    if (!/^\d+$/.test(token)) return '';
+    const stripped = token.replace(/^0+/, '');
+    return stripped || '0';
+  };
+  const empByIdStrippedMap = new Map<string, Employee[]>();
+  const empBySaleStrippedMap = new Map<string, Employee[]>();
+
   for (const emp of params.employees) {
-    employeesById[sanitizeId(emp.employeeId).toUpperCase()] = emp;
+    const empIdKey = sanitizeId(emp.employeeId).toUpperCase();
+    employeesById[empIdKey] = emp;
+    const empIdNoZero = stripZeros(empIdKey);
+    if (empIdNoZero && empIdNoZero !== empIdKey) {
+      pushMapItem(empByIdStrippedMap, empIdNoZero, emp);
+    }
+
     if (emp.saleId && emp.saleId.trim()) {
-      employeesBySaleId[sanitizeId(emp.saleId).toUpperCase()] = emp;
+      const saleKey = sanitizeId(emp.saleId).toUpperCase();
+      employeesBySaleId[saleKey] = emp;
+      const saleNoZero = stripZeros(saleKey);
+      if (saleNoZero && saleNoZero !== saleKey) {
+        pushMapItem(empBySaleStrippedMap, saleNoZero, emp);
+      }
     } else {
       // Master employees who do NOT yet have a Sale ID are eligible for verified name-based Sale ID linking
       const normName = normalizeNameForMatch(emp.fullName);
@@ -609,6 +652,61 @@ export function validateImportBatch(params: {
       }
     }
   }
+
+  for (const [k, list] of empByIdStrippedMap.entries()) {
+    if (list.length === 1 && !employeesById[k]) {
+      employeesById[k] = list[0];
+    }
+  }
+  for (const [k, list] of empBySaleStrippedMap.entries()) {
+    if (list.length === 1 && !employeesBySaleId[k]) {
+      employeesBySaleId[k] = list[0];
+    }
+  }
+
+  const lookupById = (token: string): Employee | undefined => {
+    if (!token) return undefined;
+    if (employeesById[token]) return employeesById[token];
+    const noZero = stripZeros(token);
+    return noZero ? employeesById[noZero] : undefined;
+  };
+
+  const lookupBySaleId = (token: string): Employee | undefined => {
+    if (!token) return undefined;
+    if (employeesBySaleId[token]) return employeesBySaleId[token];
+    const noZero = stripZeros(token);
+    return noZero ? employeesBySaleId[noZero] : undefined;
+  };
+
+  // Strict anti-hijacking guard: when a row only supplies a Sales ID (or Salesman No),
+  // NEVER fall back to a different employee whose EMP ID happens to share the same digits!
+  const isSafeSaleIdToEmpIdFallback = (
+    emp: Employee | undefined,
+    saleToken: string,
+    excelName: string,
+  ): emp is Employee => {
+    if (!emp) return false;
+    const existingSale = emp.saleId ? sanitizeId(emp.saleId).toUpperCase() : '';
+    if (existingSale && existingSale !== saleToken) {
+      const existingNoZero = stripZeros(existingSale);
+      const tokenNoZero = stripZeros(saleToken);
+      if (!existingNoZero || !tokenNoZero || existingNoZero !== tokenNoZero) {
+        return false;
+      }
+    }
+    const normExcel = normalizeNameForMatch(excelName);
+    const normMaster = normalizeNameForMatch(emp.fullName);
+    if (normExcel && normMaster && normExcel !== normMaster) {
+      const excelTokens = new Set(normExcel.split(' ').filter((t) => t.length >= 2));
+      const masterTokens = normMaster.split(' ').filter((t) => t.length >= 2);
+      if (excelTokens.size > 0 && masterTokens.length > 0) {
+        const hasSharedToken = masterTokens.some((t) => excelTokens.has(t));
+        if (!hasSharedToken) return false;
+      }
+    }
+    return true;
+  };
+
   const preferSaleIdLookup = /sell[\s_-]*(id|code|no)|sale[\s_-]*(id|code|no)|salesman/i.test(
     params.mapping.employeeId || '',
   );
@@ -661,6 +759,7 @@ export function validateImportBatch(params: {
   const existingEmployeeIdsInFile = new Set<string>();
   const smplCandidateIds = new Set<string>();
   const seenKeys = new Set<string>();
+  const primaryRowIndexByKey = new Map<string, { index: number; branchKey: string }>();
 
   const fallbackImportType: ImportType = period.importType || 'DAILY';
   const fallbackStart = period.periodStart || '';
@@ -669,7 +768,77 @@ export function validateImportBatch(params: {
 
   const VALID_SALE_ID_RE = /^[A-Z0-9_-]{1,40}$/;
 
-  const validatedRows: ValidatedImportRow[] = params.rows.map((row, rowIdx) => {
+  // Pre-pass: For multi-date files, detect employees appearing under 2+ branches (mid-month transfers)
+  // so we target ONLY their latest branch (preventing an infinite Branch Transfer ping-pong loop!)
+  const employeeFileBranches = new Map<
+    string,
+    { branchIds: Set<string>; latestDate: string; latestBranch: Branch }
+  >();
+  if (hasDateColumn && params.mapping.branchCode) {
+    for (let idx = 0; idx < params.rows.length; idx += 1) {
+      const r = params.rows[idx];
+      const rDate = parsedRowDates[idx] || '';
+      const rawEmp = autoEmpIdCol ? r.raw[autoEmpIdCol] : null;
+      const rawSale = autoSaleIdCol ? r.raw[autoSaleIdCol] : null;
+      const rawBr = r.raw[params.mapping.branchCode];
+      const empTok = rawEmp !== null && rawEmp !== undefined ? sanitizeId(String(rawEmp)).toUpperCase() : '';
+      const saleTok = rawSale !== null && rawSale !== undefined ? sanitizeId(String(rawSale)).toUpperCase() : '';
+      const rawName = params.mapping.employeeName ? String(r.raw[params.mapping.employeeName] ?? '').trim() : '';
+      let preEmp: Employee | undefined;
+      if (empTok) {
+        if (preferSaleIdLookup) {
+          const bySale = lookupBySaleId(empTok);
+          if (bySale) {
+            preEmp = bySale;
+          } else {
+            const byId = lookupById(empTok);
+            if (isSafeSaleIdToEmpIdFallback(byId, empTok, rawName)) preEmp = byId;
+          }
+        } else {
+          preEmp = lookupById(empTok) || lookupBySaleId(empTok);
+        }
+      }
+      if (!preEmp && saleTok) {
+        const bySale = lookupBySaleId(saleTok);
+        if (bySale) {
+          preEmp = bySale;
+        } else {
+          const byId = lookupById(saleTok);
+          if (isSafeSaleIdToEmpIdFallback(byId, saleTok, rawName)) preEmp = byId;
+        }
+      }
+      if (!preEmp) continue;
+      const brRaw = rawBr ? String(rawBr).trim() : '';
+      const brCanon = resolveCanonicalBranchName(brRaw);
+      const brNorm = normalizeBranchKey(brRaw);
+      const brMatch = brCanon
+        ? branchesByKey[brCanon] ||
+          branchesByKey[sanitizeId(brCanon)] ||
+          branchesByKey[brNorm] ||
+          branchesByKey[sanitizeId(brRaw)]
+        : undefined;
+      if (!brMatch) continue;
+      const empKey = preEmp.employeeId.toUpperCase();
+      const prev = employeeFileBranches.get(empKey);
+      if (!prev) {
+        employeeFileBranches.set(empKey, {
+          branchIds: new Set([brMatch.branchId]),
+          latestDate: rDate,
+          latestBranch: brMatch,
+        });
+      } else {
+        prev.branchIds.add(brMatch.branchId);
+        if (rDate >= prev.latestDate) {
+          prev.latestDate = rDate;
+          prev.latestBranch = brMatch;
+        }
+      }
+    }
+  }
+
+  const validatedRows: ValidatedImportRow[] = [];
+  for (let rowIdx = 0; rowIdx < params.rows.length; rowIdx += 1) {
+    const row = params.rows[rowIdx];
     const rawEmpId = autoEmpIdCol ? row.raw[autoEmpIdCol] : null;
     const rawSaleId = autoSaleIdCol ? row.raw[autoSaleIdCol] : null;
     const rawEmpName = params.mapping.employeeName ? row.raw[params.mapping.employeeName] : null;
@@ -722,27 +891,39 @@ export function validateImportBatch(params: {
 
     if (empIdUpper) {
       if (preferSaleIdLookup) {
-        if (employeesBySaleId[empIdUpper]) {
-          employee = employeesBySaleId[empIdUpper];
+        const bySale = lookupBySaleId(empIdUpper);
+        if (bySale) {
+          employee = bySale;
           matchedSaleId = empIdUpper;
-        } else if (employeesById[empIdUpper]) {
-          employee = employeesById[empIdUpper];
+        } else {
+          const byId = lookupById(empIdUpper);
+          if (isSafeSaleIdToEmpIdFallback(byId, empIdUpper, excelEmployeeName)) {
+            employee = byId;
+          }
         }
       } else {
-        if (employeesById[empIdUpper]) {
-          employee = employeesById[empIdUpper];
-        } else if (employeesBySaleId[empIdUpper]) {
-          employee = employeesBySaleId[empIdUpper];
-          matchedSaleId = empIdUpper;
+        const byId = lookupById(empIdUpper);
+        if (byId) {
+          employee = byId;
+        } else {
+          const bySale = lookupBySaleId(empIdUpper);
+          if (bySale) {
+            employee = bySale;
+            matchedSaleId = empIdUpper;
+          }
         }
       }
     }
     if (!employee && saleIdUpper) {
-      if (employeesBySaleId[saleIdUpper]) {
-        employee = employeesBySaleId[saleIdUpper];
+      const bySale = lookupBySaleId(saleIdUpper);
+      if (bySale) {
+        employee = bySale;
         matchedSaleId = saleIdUpper;
-      } else if (employeesById[saleIdUpper]) {
-        employee = employeesById[saleIdUpper];
+      } else {
+        const byId = lookupById(saleIdUpper);
+        if (isSafeSaleIdToEmpIdFallback(byId, saleIdUpper, excelEmployeeName)) {
+          employee = byId;
+        }
       }
     }
 
@@ -915,7 +1096,7 @@ export function validateImportBatch(params: {
       hardErrors.push(
         `Employee ID / Sales ID "${employeeId}" (${excelEmployeeName || 'Unknown'}) is a new candidate — register in Employee Master (with explicit Super Admin Active/Inactive status) before publishing`,
       );
-    } else if (employee && employee.status !== 'ACTIVE') {
+    } else if (employee && employee.status !== 'ACTIVE' && !params.includeInactiveEmployees) {
       hardErrors.push(
         `Employee "${employeeId}" (${employee.fullName}) is INACTIVE (controlled by Super Admin) and excluded from active publishing`,
       );
@@ -957,18 +1138,26 @@ export function validateImportBatch(params: {
         ? getIncentiveRecordKey(effectiveImportType, effectiveStart, effectiveEnd, employeeId)
         : '';
 
+    const multiBranchInfo = employee
+      ? employeeFileBranches.get(employee.employeeId.toUpperCase())
+      : undefined;
+    const isMultiBranchInSameFile = Boolean(multiBranchInfo && multiBranchInfo.branchIds.size > 1);
+    const effectiveTransferTargetBranch =
+      isMultiBranchInSameFile && multiBranchInfo ? multiBranchInfo.latestBranch : matchedBranch;
     const hasBranchTransfer = Boolean(
-      employee && matchedBranch && employee.branchId !== matchedBranch.branchId,
+      employee &&
+        effectiveTransferTargetBranch &&
+        employee.branchId !== effectiveTransferTargetBranch.branchId,
     );
 
-    if (hasBranchTransfer && employee && matchedBranch) {
+    if (hasBranchTransfer && employee && effectiveTransferTargetBranch) {
       branchTransfers.push({
         employeeId: employee.employeeId,
         employeeName: employee.fullName,
         masterBranchId: employee.branchId,
         masterBranchName: employee.branchName,
-        excelBranchId: matchedBranch.branchId,
-        excelBranchName: matchedBranch.branchName,
+        excelBranchId: effectiveTransferTargetBranch.branchId,
+        excelBranchName: effectiveTransferTargetBranch.branchName,
         rowNumber: row.rowNumber,
       });
     }
@@ -990,27 +1179,65 @@ export function validateImportBatch(params: {
     let errorMessage = '';
     let existingTotalPaise: number | undefined;
     let existingVersion: number | undefined;
+    let mergedIntoRowNumber: number | undefined;
+
+    const existingInFileEntry = recordKey ? primaryRowIndexByKey.get(recordKey) : undefined;
+    const canConsolidateCrossBranchSameDay = Boolean(
+      hasDateColumn &&
+        hardErrors.length === 0 &&
+        !hasBranchTransfer &&
+        existingInFileEntry &&
+        bKey &&
+        existingInFileEntry.branchKey &&
+        existingInFileEntry.branchKey !== bKey,
+    );
 
     if (hardErrors.length > 0) {
       validationStatus = 'ERROR';
       defaultResolution = 'SKIP';
       errorMessage = hardErrors.join('; ');
-    } else if (hasBranchTransfer && employee && matchedBranch) {
+    } else if (hasBranchTransfer && employee && effectiveTransferTargetBranch) {
       validationStatus = 'BRANCH_TRANSFER';
       defaultResolution = 'SKIP';
-      errorMessage = `Branch transfer detected: Master has ${employee.branchName}, template has ${matchedBranch.branchName}. Approve transfer to move employee & carry forward previous branch incentives into ${matchedBranch.branchName}.`;
+      errorMessage = `Branch transfer detected: Master has ${employee.branchName}, template has ${effectiveTransferTargetBranch.branchName}. Approve transfer to move employee & carry forward previous branch incentives into ${effectiveTransferTargetBranch.branchName}.`;
+    } else if (canConsolidateCrossBranchSameDay && existingInFileEntry) {
+      // Same employee had sales/returns at two different branches on the exact same date (mid-month transfer):
+      // consolidate into the primary daily row so ZERO rupees or pieces are dropped!
+      const primaryRow = validatedRows[existingInFileEntry.index];
+      primaryRow.component1Paise += safeC1;
+      primaryRow.component2Paise += safeC2;
+      primaryRow.component3Paise += safeC3;
+      primaryRow.totalPaise =
+        primaryRow.component1Paise + primaryRow.component2Paise + primaryRow.component3Paise;
+      primaryRow.saleAmt1Paise += safeSa1;
+      primaryRow.saleQty1 = Math.round((primaryRow.saleQty1 + safeSq1) * 100) / 100;
+      primaryRow.saleAmt2Paise += safeSa2;
+      primaryRow.saleQty2 = Math.round((primaryRow.saleQty2 + safeSq2) * 100) / 100;
+      primaryRow.saleAmt3Paise += safeSa3;
+      primaryRow.saleQty3 = Math.round((primaryRow.saleQty3 + safeSq3) * 100) / 100;
+      primaryRow.totalSaleAmtPaise =
+        primaryRow.saleAmt1Paise + primaryRow.saleAmt2Paise + primaryRow.saleAmt3Paise;
+      primaryRow.totalSaleQty =
+        Math.round((primaryRow.saleQty1 + primaryRow.saleQty2 + primaryRow.saleQty3) * 100) / 100;
+
+      validationStatus = 'VALID';
+      defaultResolution = 'SKIP';
+      mergedIntoRowNumber = primaryRow.rowNumber;
+      errorMessage = `Consolidated into Row ${primaryRow.rowNumber} (same-day cross-branch entry merged to preserve exact totals)`;
     } else if (seenKeys.has(recordKey)) {
       validationStatus = 'DUPLICATE_IN_FILE';
       defaultResolution = 'SKIP';
       errorMessage = `Duplicate record for Employee ID ${employeeId} (${effectiveImportType} ${effectiveStart}${effectiveStart === effectiveEnd ? '' : ` to ${effectiveEnd}`}) inside uploaded file`;
     } else if (overlapConflicts.length > 0) {
       seenKeys.add(recordKey);
+      primaryRowIndexByKey.set(recordKey, { index: validatedRows.length, branchKey: bKey });
       validationStatus = 'PERIOD_OVERLAP';
       defaultResolution = 'SKIP';
       const first = overlapConflicts[0];
       errorMessage = `Period overlap conflict: overlaps published ${first.conflictingImportType} record (${first.conflictingPeriodStart} to ${first.conflictingPeriodEnd}, ${formatINRFromPaise(first.conflictingTotalPaise)}). Resolve conflict to prevent double counting.`;
     } else if (publishedByKey[recordKey]) {
       seenKeys.add(recordKey);
+      primaryRowIndexByKey.set(recordKey, { index: validatedRows.length, branchKey: bKey });
       validationStatus = 'EXISTS_PUBLISHED';
       defaultResolution = 'SKIP';
       existingTotalPaise = publishedByKey[recordKey].totalPaise;
@@ -1018,6 +1245,7 @@ export function validateImportBatch(params: {
       errorMessage = `Already published (${effectiveImportType} v${existingVersion}, ${formatINRFromPaise(existingTotalPaise)}). Mark as Correction with mandatory reason to create a new version.`;
     } else {
       seenKeys.add(recordKey);
+      primaryRowIndexByKey.set(recordKey, { index: validatedRows.length, branchKey: bKey });
     }
 
     const override = overrides[row.rowNumber];
@@ -1036,7 +1264,7 @@ export function validateImportBatch(params: {
       }
     }
 
-    return {
+    validatedRows.push({
       rowNumber: row.rowNumber,
       importType: effectiveImportType,
       periodStart: effectiveStart,
@@ -1075,10 +1303,16 @@ export function validateImportBatch(params: {
       existingVersion,
       overlapConflicts,
       conflictingRecordIds: overlapConflicts.map((c) => c.conflictingRecordId),
-    };
-  });
+      ...(mergedIntoRowNumber !== undefined ? { mergedIntoRowNumber } : {}),
+    });
+  }
 
-  const validEmployeeRows = validatedRows.filter((r) => r.validationStatus === 'VALID').length;
+  const consolidatedSameDayBranchRows = validatedRows.filter(
+    (r) => r.mergedIntoRowNumber !== undefined,
+  ).length;
+  const validEmployeeRows = validatedRows.filter(
+    (r) => r.validationStatus === 'VALID' && r.mergedIntoRowNumber === undefined,
+  ).length;
   const invalidRows = validatedRows.filter((r) => r.validationStatus === 'ERROR').length;
   const duplicateInFileRecords = validatedRows.filter(
     (r) => r.validationStatus === 'DUPLICATE_IN_FILE',
@@ -1097,22 +1331,49 @@ export function validateImportBatch(params: {
     (r) => r.resolution === 'SUPERSEDE_CONFLICTS',
   ).length;
   const correctionRows = validatedRows.filter((r) => r.resolution === 'CORRECTION').length;
-  const publishableRows = validatedRows.filter(
-    (r) =>
-      r.resolution === 'PUBLISH_NEW' ||
-      r.resolution === 'CORRECTION' ||
-      r.resolution === 'SUPERSEDE_CONFLICTS',
-  ).length;
   const actionablePreviewRows = validatedRows.filter(
     (r) =>
-      r.resolution === 'PUBLISH_NEW' ||
-      r.resolution === 'CORRECTION' ||
-      r.resolution === 'SUPERSEDE_CONFLICTS',
+      r.mergedIntoRowNumber === undefined &&
+      (r.resolution === 'PUBLISH_NEW' ||
+        r.resolution === 'CORRECTION' ||
+        r.resolution === 'SUPERSEDE_CONFLICTS'),
   );
+  const publishableRows = actionablePreviewRows.length;
+  const component1TotalPaise = actionablePreviewRows.reduce((sum, r) => sum + r.component1Paise, 0);
+  const component2TotalPaise = actionablePreviewRows.reduce((sum, r) => sum + r.component2Paise, 0);
+  const component3TotalPaise = actionablePreviewRows.reduce((sum, r) => sum + r.component3Paise, 0);
   const totalIncentivePaise = actionablePreviewRows.reduce((sum, r) => sum + r.totalPaise, 0);
+  const saleAmt1TotalPaise = actionablePreviewRows.reduce((sum, r) => sum + r.saleAmt1Paise, 0);
+  const saleQty1Total =
+    Math.round(actionablePreviewRows.reduce((sum, r) => sum + r.saleQty1, 0) * 100) / 100;
+  const saleAmt2TotalPaise = actionablePreviewRows.reduce((sum, r) => sum + r.saleAmt2Paise, 0);
+  const saleQty2Total =
+    Math.round(actionablePreviewRows.reduce((sum, r) => sum + r.saleQty2, 0) * 100) / 100;
+  const saleAmt3TotalPaise = actionablePreviewRows.reduce((sum, r) => sum + r.saleAmt3Paise, 0);
+  const saleQty3Total =
+    Math.round(actionablePreviewRows.reduce((sum, r) => sum + r.saleQty3, 0) * 100) / 100;
   const totalSaleAmtPaise = actionablePreviewRows.reduce((sum, r) => sum + r.totalSaleAmtPaise, 0);
   const totalSaleQty =
     Math.round(actionablePreviewRows.reduce((sum, r) => sum + r.totalSaleQty, 0) * 100) / 100;
+
+  // All non-merged rows in the uploaded sheet (for exact 100% sheet-vs-publishable reconciliation)
+  const nonMergedSheetRows = validatedRows.filter((r) => r.mergedIntoRowNumber === undefined);
+  const sheetComponent1Paise = nonMergedSheetRows.reduce((sum, r) => sum + r.component1Paise, 0);
+  const sheetComponent2Paise = nonMergedSheetRows.reduce((sum, r) => sum + r.component2Paise, 0);
+  const sheetComponent3Paise = nonMergedSheetRows.reduce((sum, r) => sum + r.component3Paise, 0);
+  const sheetTotalIncentivePaise = nonMergedSheetRows.reduce((sum, r) => sum + r.totalPaise, 0);
+  const sheetSaleAmt1Paise = nonMergedSheetRows.reduce((sum, r) => sum + r.saleAmt1Paise, 0);
+  const sheetSaleQty1 =
+    Math.round(nonMergedSheetRows.reduce((sum, r) => sum + r.saleQty1, 0) * 100) / 100;
+  const sheetSaleAmt2Paise = nonMergedSheetRows.reduce((sum, r) => sum + r.saleAmt2Paise, 0);
+  const sheetSaleQty2 =
+    Math.round(nonMergedSheetRows.reduce((sum, r) => sum + r.saleQty2, 0) * 100) / 100;
+  const sheetSaleAmt3Paise = nonMergedSheetRows.reduce((sum, r) => sum + r.saleAmt3Paise, 0);
+  const sheetSaleQty3 =
+    Math.round(nonMergedSheetRows.reduce((sum, r) => sum + r.saleQty3, 0) * 100) / 100;
+  const sheetTotalSaleAmtPaise = nonMergedSheetRows.reduce((sum, r) => sum + r.totalSaleAmtPaise, 0);
+  const sheetTotalSaleQty =
+    Math.round(nonMergedSheetRows.reduce((sum, r) => sum + r.totalSaleQty, 0) * 100) / 100;
 
   const missingCorrectionReason = validatedRows.some(
     (r) => r.resolution === 'CORRECTION' && r.correctionReason.trim().length < 4,
@@ -1168,9 +1429,31 @@ export function validateImportBatch(params: {
       supersededConflictRows,
       correctionRows,
       publishableRows,
+      consolidatedSameDayBranchRows,
+      component1TotalPaise,
+      component2TotalPaise,
+      component3TotalPaise,
       totalIncentivePaise,
+      saleAmt1TotalPaise,
+      saleQty1Total,
+      saleAmt2TotalPaise,
+      saleQty2Total,
+      saleAmt3TotalPaise,
+      saleQty3Total,
       totalSaleAmtPaise,
       totalSaleQty,
+      sheetComponent1Paise,
+      sheetComponent2Paise,
+      sheetComponent3Paise,
+      sheetTotalIncentivePaise,
+      sheetSaleAmt1Paise,
+      sheetSaleQty1,
+      sheetSaleAmt2Paise,
+      sheetSaleQty2,
+      sheetSaleAmt3Paise,
+      sheetSaleQty3,
+      sheetTotalSaleAmtPaise,
+      sheetTotalSaleQty,
     },
     missingBranches: Array.from(missingBranchSet),
     newEmployeeCandidates: Array.from(newCandidateMap.values()),

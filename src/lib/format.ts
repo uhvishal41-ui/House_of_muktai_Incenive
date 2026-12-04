@@ -15,16 +15,18 @@ export function formatRupeesPlain(paise: number): string {
 export function parseAmountToPaise(val: string | number | null | undefined): number | null {
   if (val === null || val === undefined || val === '') return null;
   if (typeof val === 'number') {
-    if (!Number.isFinite(val) || val < 0) return null;
-    return Math.round(val * 100);
+    if (!Number.isFinite(val)) return null;
+    const paise = Math.round(val * 100);
+    return Object.is(paise, -0) ? 0 : paise;
   }
   const cleaned = String(val)
     .replace(/[₹,\s]/g, '')
     .trim();
   if (!cleaned) return null;
   const num = Number(cleaned);
-  if (!Number.isFinite(num) || num < 0) return null;
-  return Math.round(num * 100);
+  if (!Number.isFinite(num)) return null;
+  const paise = Math.round(num * 100);
+  return Object.is(paise, -0) ? 0 : paise;
 }
 
 export function parseOptionalAmountToPaise(val: string | number | null | undefined): number | null {
@@ -36,14 +38,16 @@ export function parseOptionalAmountToPaise(val: string | number | null | undefin
 export function parseOptionalQty(val: string | number | null | undefined): number | null {
   if (val === null || val === undefined) return 0;
   if (typeof val === 'number') {
-    if (!Number.isFinite(val) || val < 0) return null;
-    return Math.round(val * 100) / 100;
+    if (!Number.isFinite(val)) return null;
+    const rounded = Math.round(val * 100) / 100;
+    return Object.is(rounded, -0) ? 0 : rounded;
   }
   const cleaned = String(val).replace(/[,\s]/g, '').trim();
   if (!cleaned) return 0;
   const num = Number(cleaned);
-  if (!Number.isFinite(num) || num < 0) return null;
-  return Math.round(num * 100) / 100;
+  if (!Number.isFinite(num)) return null;
+  const rounded = Math.round(num * 100) / 100;
+  return Object.is(rounded, -0) ? 0 : rounded;
 }
 
 export function formatQty(qty: number | undefined | null): string {
