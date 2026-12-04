@@ -1387,6 +1387,8 @@ export async function saveEmployee(input: {
   status: 'ACTIVE' | 'INACTIVE';
   mustChangePassword: boolean;
   initialPassword?: string;
+  skipCredentialProvisioning?: boolean;
+  ignoreSaleIdConflict?: boolean;
   existing?: Employee | null;
 }): Promise<{ employee: Employee; provisioningNote: string }> {
   const now = new Date().toISOString();
@@ -1442,7 +1444,7 @@ export async function saveEmployee(input: {
   const rawSaleId = String(
     input.saleId !== undefined ? input.saleId : (liveExisting?.saleId ?? ''),
   );
-  const resolvedSaleId = rawSaleId.trim()
+  let resolvedSaleId = rawSaleId.trim()
     ? sanitizeId(rawSaleId.trim()).toUpperCase().slice(0, 40)
     : '';
   const resolvedGender = String(
@@ -1456,6 +1458,7 @@ export async function saveEmployee(input: {
     .trim()
     .slice(0, 40);
 
+  let saleIdWarning = '';
   if (resolvedSaleId) {
     const dupSnap = await getDocs(
       query(collection(db, 'employees'), where('saleId', '==', resolvedSaleId)),
@@ -1463,9 +1466,14 @@ export async function saveEmployee(input: {
     const conflict = dupSnap.docs.find((d) => d.id.toUpperCase() !== employeeId.toUpperCase());
     if (conflict) {
       const other = conflict.data() as Employee;
-      throw new Error(
-        `Sale ID "${resolvedSaleId}" is already assigned to ${other.fullName} (${other.employeeId}) in branch ${other.branchName}. Every Sales employee must have a unique Sale ID.`,
-      );
+      if (input.ignoreSaleIdConflict) {
+        saleIdWarning = `Sale ID "${resolvedSaleId}" skipped (already assigned to ${other.fullName} / ${other.employeeId}).`;
+        resolvedSaleId = liveExisting?.saleId || '';
+      } else {
+        throw new Error(
+          `Sale ID "${resolvedSaleId}" is already assigned to ${other.fullName} (${other.employeeId}) in branch ${other.branchName}. Every Sales employee must have a unique Sale ID.`,
+        );
+      }
     }
   }
 
@@ -1473,12 +1481,14 @@ export async function saveEmployee(input: {
   const previousAuthUid = /^[a-zA-Z0-9_-]{1,128}$/.test(rawPreviousAuthUid) ? rawPreviousAuthUid : '';
   let authUid = previousAuthUid;
   let credentialsProvisioned = Boolean(liveExisting?.credentialsProvisioned || previousAuthUid);
-  let provisioningNote = '';
+  let provisioningNote = saleIdWarning;
 
-  const effectiveInitialPassword = (
-    input.initialPassword?.trim() ||
-    (!liveExisting ? DEFAULT_EMPLOYEE_PASSWORD : '')
-  ).trim();
+  const effectiveInitialPassword = input.skipCredentialProvisioning
+    ? ''
+    : (
+        input.initialPassword?.trim() ||
+        (!liveExisting ? DEFAULT_EMPLOYEE_PASSWORD : '')
+      ).trim();
 
   if (effectiveInitialPassword.length >= 8 && !credentialsProvisioned) {
     const prov = await provisionEmployeeCredentials(loginId, effectiveInitialPassword);
@@ -1486,7 +1496,7 @@ export async function saveEmployee(input: {
       authUid = prov.uid;
       credentialsProvisioned = true;
     }
-    provisioningNote = prov.message;
+    provisioningNote = [saleIdWarning, prov.message].filter(Boolean).join(' ');
   }
 
   const resolvedDeptId =

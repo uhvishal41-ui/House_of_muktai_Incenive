@@ -2624,8 +2624,8 @@ test('41. firestore.rules enforces exact Salary Slip arithmetic & privacy isolat
   const earnMatch = rulesNoComments.match(/function isValidSalarySlipEarnings\(data\)\s*\{[\s\S]*?\n    \}/);
   const dedMatch = rulesNoComments.match(/function isValidSalarySlipDeductions\(data\)\s*\{[\s\S]*?\n    \}/);
   const fnMatch = rulesNoComments.match(/function isValidSalarySlip\(data\)\s*\{[\s\S]*?\n    \}/);
-  assert.ok(earnMatch && earnMatch[0].includes('data.grossEarningsPaise == (sum1 + sum2)'));
-  assert.ok(dedMatch && dedMatch[0].includes('data.totalDeductionsPaise == dedSum'));
+  assert.ok(earnMatch && earnMatch[0].includes('data.grossEarningsPaise == (sumSalaryEarningsA(data) + sumSalaryEarningsB(data))'));
+  assert.ok(dedMatch && dedMatch[0].includes('data.totalDeductionsPaise == ('));
   assert.ok(fnMatch, 'isValidSalarySlip validator must exist in firestore.rules');
   assert.ok(fnMatch[0].includes('isValidSalarySlipEarnings(data)'));
   assert.ok(fnMatch[0].includes('isValidSalarySlipDeductions(data)'));
@@ -7187,6 +7187,108 @@ test('92. Official 48-column payroll CSV parses multiline quoted ESIC, OTHER->pa
   assert.equal(firstReparsed.netPayablePaise, 200_000);
   assert.ok(firstReparsed.paymentMode === 'DCR' || firstReparsed.paymentMode === 'NEFT');
 });
+
+// =========================================================================
+// TEST 93: Bulk Add Missing Employees from Nov 2026 Payroll Register (Zero Silent Failure)
+// =========================================================================
+test('93. buildMissingEmployeeRecordsFromSalaryRows creates schema-valid Employee records for all missing Nov 2026 staff, de-duplicates loginIds & Sale IDs safely, and never hides errors', async () => {
+  const {
+    extractRawSalaryRowsFromCsv,
+    parseSalarySheetRows,
+    buildMissingEmployeeRecordsFromSalaryRows,
+  } = await import('../src/lib/salarySlipEngine.ts');
+
+  const csvPath = path.resolve(process.cwd(), 'public/assets/aistudio/WORKING_NOV_2026_b2312d33.csv');
+  const csvText = fs.readFileSync(csvPath, 'utf-8');
+  const rawRows = extractRawSalaryRowsFromCsv(csvText);
+
+  // Pre-seed 1 existing employee with an occupied loginId & Sale ID collision (e.g. Sale ID 87 owned by another staff)
+  const seededExisting: Employee[] = [
+    {
+      ...EMPLOYEES[0],
+      employeeId: '0065',
+      loginId: 'HOM0065',
+      fullName: 'SATISH NAMDEO GAWADE',
+      saleId: '87',
+      branchId: 'BARAMATI_MIDC',
+      branchName: 'BARAMATI MIDC',
+      status: 'ACTIVE',
+    },
+    {
+      ...EMPLOYEES[1],
+      employeeId: 'LEGACY_999',
+      loginId: 'HOM0622', // collides with Tushar Mane (0622) default loginId -> must auto-suffix
+      fullName: 'Legacy Colliding Login',
+      saleId: '561', // collides with Tushar Mane (0622) Sale ID -> must omit safely without aborting
+      branchId: 'BARAMATI_MIDC',
+      branchName: 'BARAMATI MIDC',
+      status: 'INACTIVE',
+    },
+  ];
+
+  const initialSummary = parseSalarySheetRows(rawRows, seededExisting, '2026-11');
+  const missingRows = initialSummary.errorRows.filter(
+    (r) => r.errorCode === 'EMPLOYEE_NOT_FOUND' || !r.matchedEmployee,
+  );
+  assert.equal(missingRows.length, 273, 'Should detect the 273 unmatched rows when only 0065 is seeded');
+
+  const plan = buildMissingEmployeeRecordsFromSalaryRows({
+    missingRows,
+    existingEmployees: seededExisting,
+    branches: BRANCHES,
+    nowIso: '2026-12-01T10:00:00.000Z',
+  });
+
+  // 273 missing rows contain 272 unique EMP IDs (1924 appears twice in CSV, handled safely via seenInBatch)
+  assert.equal(plan.newEmployees.length, 272);
+  assert.equal(plan.invalidRows.length, 0);
+  assert.ok(plan.saleIdConflicts.some((c) => c.saleId === '561' && c.employeeId === '0622'));
+
+  // Collision-safe loginId allocated for 0622 (HOM0622 was taken by LEGACY_999)
+  const tushar = plan.newEmployees.find((e) => e.employeeId === '0622');
+  assert.ok(tushar);
+  assert.equal(tushar.loginId, 'HOM0622_2');
+  assert.equal(tushar.saleId, undefined, 'Conflicting Sale ID 561 must be safely omitted rather than crashing');
+
+  // Verify every created Employee strictly conforms to firestore.rules isValidEmployee invariants
+  const allowedDepts = new Set(['', 'SAREE', 'LADIES_WEAR', 'KIDS_WEAR', 'MENS_WEAR', 'NON_APPARELS']);
+  for (const emp of plan.newEmployees) {
+    assert.match(emp.employeeId, /^[a-zA-Z0-9_-]{1,64}$/);
+    assert.match(emp.loginId, /^[A-Z0-9_-]{3,40}$/);
+    assert.ok(emp.authEmail.length >= 1 && emp.authEmail.length <= 180);
+    assert.ok(emp.fullName.length >= 1 && emp.fullName.length <= 120);
+    assert.ok(emp.branchId.length >= 1 && emp.branchName.length >= 1);
+    assert.ok(allowedDepts.has(emp.departmentId || ''));
+    assert.ok(emp.designation.length >= 1 && emp.designation.length <= 80);
+    assert.equal(emp.role, 'EMPLOYEE');
+    assert.equal(emp.status, 'ACTIVE');
+    assert.equal(emp.mustChangePassword, true);
+    assert.equal(emp.credentialsProvisioned, false);
+  }
+
+  // Re-validating sheet with created employees converts ALL 273 unique rows to VALID (0 errorRows)
+  const afterBulkSummary = parseSalarySheetRows(
+    rawRows,
+    [...seededExisting, ...plan.newEmployees],
+    '2026-11',
+  );
+  assert.equal(afterBulkSummary.errorRows.length, 0);
+  assert.equal(afterBulkSummary.validRows.length, 273);
+
+  // Explicit guard against silent catch & generic error regression in SalarySlipsManager
+  const managerSrc = fs.readFileSync(
+    path.resolve(process.cwd(), 'src/components/admin/SalarySlipsManager.tsx'),
+    'utf-8',
+  );
+  assert.equal(
+    managerSrc.includes('No missing employees could be bulk-added. Ensure each row has a valid Employee ID and Name.'),
+    false,
+    'SalarySlipsManager must surface exact failure diagnostics instead of misleading hardcoded missing-ID/Name error',
+  );
+  assert.ok(managerSrc.includes('bulkAddMissingEmployeesFromSalaryRows'));
+  assert.ok(managerSrc.includes('bulkSyncMatchedEmployeesFromSalaryRows'));
+});
+
 
 
 

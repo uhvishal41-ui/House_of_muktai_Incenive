@@ -906,45 +906,74 @@ service cloud.firestore {
     }
 
     function sumSalaryEarningsA(data) {
-      let da = data.get('dearnessAllowancePaise', 0);
-      let att = data.get('attendanceAllowancePaise', 0);
-      let wash = data.get('washingAllowancePaise', 0);
-      let med = data.get('medicalAllowancePaise', 0);
-      let lta = data.get('leaveTravelAllowancePaise', 0);
-      let comm = data.get('communicationExpensesPaise', 0);
-      return (data.basicPaise >= 0 && da >= 0 && data.hraPaise >= 0 && att >= 0 && wash >= 0
-        && data.conveyancePaise >= 0 && med >= 0 && lta >= 0 && comm >= 0)
-        ? (data.basicPaise + da + data.hraPaise + att + wash + data.conveyancePaise + med + lta + comm)
-        : -1;
+      return data.basicPaise
+        + ('dearnessAllowancePaise' in data ? data.dearnessAllowancePaise : 0)
+        + data.hraPaise
+        + ('attendanceAllowancePaise' in data ? data.attendanceAllowancePaise : 0)
+        + ('washingAllowancePaise' in data ? data.washingAllowancePaise : 0)
+        + data.conveyancePaise
+        + ('medicalAllowancePaise' in data ? data.medicalAllowancePaise : 0)
+        + ('leaveTravelAllowancePaise' in data ? data.leaveTravelAllowancePaise : 0)
+        + ('communicationExpensesPaise' in data ? data.communicationExpensesPaise : 0);
+    }
+
+    function sumSalaryEarningsB(data) {
+      return ('healthClubAllowancePaise' in data ? data.healthClubAllowancePaise : 0)
+        + ('adhocAllowancePaise' in data ? data.adhocAllowancePaise : 0)
+        + ('travelingAllowancePaise' in data ? data.travelingAllowancePaise : 0)
+        + ('salesCommissionPaise' in data ? data.salesCommissionPaise : 0)
+        + data.specialAllowancePaise
+        + data.overtimePaise
+        + data.incentivePaise
+        + ('arrearsPaise' in data ? data.arrearsPaise : 0)
+        + data.otherEarningsPaise;
     }
 
     function isValidSalarySlipEarnings(data) {
-      let sum1 = sumSalaryEarningsA(data);
-      let hc = data.get('healthClubAllowancePaise', 0);
-      let adhoc = data.get('adhocAllowancePaise', 0);
-      let trav = data.get('travelingAllowancePaise', 0);
-      let sc = data.get('salesCommissionPaise', 0);
-      let arr = data.get('arrearsPaise', 0);
-      let sum2 = hc + adhoc + trav + sc + data.specialAllowancePaise
-        + data.overtimePaise + data.incentivePaise + arr + data.otherEarningsPaise;
-      return sum1 >= 0 && hc >= 0 && adhoc >= 0 && trav >= 0 && sc >= 0
-        && data.specialAllowancePaise >= 0 && data.overtimePaise >= 0
-        && data.incentivePaise >= 0 && arr >= 0 && data.otherEarningsPaise >= 0
-        && data.grossEarningsPaise is int
-        && data.grossEarningsPaise == (sum1 + sum2);
+      return isNonNegInt(data.basicPaise)
+        && isOptionalNonNegInt(data, 'dearnessAllowancePaise')
+        && isNonNegInt(data.hraPaise)
+        && isOptionalNonNegInt(data, 'attendanceAllowancePaise')
+        && isOptionalNonNegInt(data, 'washingAllowancePaise')
+        && isNonNegInt(data.conveyancePaise)
+        && isOptionalNonNegInt(data, 'medicalAllowancePaise')
+        && isOptionalNonNegInt(data, 'leaveTravelAllowancePaise')
+        && isOptionalNonNegInt(data, 'communicationExpensesPaise')
+        && isOptionalNonNegInt(data, 'healthClubAllowancePaise')
+        && isOptionalNonNegInt(data, 'adhocAllowancePaise')
+        && isOptionalNonNegInt(data, 'travelingAllowancePaise')
+        && isOptionalNonNegInt(data, 'salesCommissionPaise')
+        && isNonNegInt(data.specialAllowancePaise)
+        && isNonNegInt(data.overtimePaise)
+        && isNonNegInt(data.incentivePaise)
+        && isOptionalNonNegInt(data, 'arrearsPaise')
+        && isNonNegInt(data.otherEarningsPaise)
+        && isNonNegInt(data.grossEarningsPaise)
+        && data.grossEarningsPaise == (sumSalaryEarningsA(data) + sumSalaryEarningsB(data));
     }
 
     function isValidSalarySlipDeductions(data) {
-      let lwf = data.get('lwfPaise', 0);
-      let pen = data.get('penaltyPaise', 0);
-      let ins = data.get('insurancePaise', 0);
-      let dedSum = data.pfPaise + data.esicPaise + data.ptPaise + lwf
-        + data.advanceRecoveryPaise + data.tdsPaise + pen + ins + data.otherDeductionPaise;
-      return data.pfPaise >= 0 && data.esicPaise >= 0 && data.ptPaise >= 0 && lwf >= 0
-        && data.advanceRecoveryPaise >= 0 && data.tdsPaise >= 0 && pen >= 0 && ins >= 0
-        && data.otherDeductionPaise >= 0
-        && data.totalDeductionsPaise is int
-        && data.totalDeductionsPaise == dedSum;
+      return isNonNegInt(data.pfPaise)
+        && isNonNegInt(data.esicPaise)
+        && isNonNegInt(data.ptPaise)
+        && isOptionalNonNegInt(data, 'lwfPaise')
+        && isNonNegInt(data.advanceRecoveryPaise)
+        && isNonNegInt(data.tdsPaise)
+        && isOptionalNonNegInt(data, 'penaltyPaise')
+        && isOptionalNonNegInt(data, 'insurancePaise')
+        && isNonNegInt(data.otherDeductionPaise)
+        && isNonNegInt(data.totalDeductionsPaise)
+        && data.totalDeductionsPaise == (
+          data.pfPaise
+          + data.esicPaise
+          + data.ptPaise
+          + ('lwfPaise' in data ? data.lwfPaise : 0)
+          + data.advanceRecoveryPaise
+          + data.tdsPaise
+          + ('penaltyPaise' in data ? data.penaltyPaise : 0)
+          + ('insurancePaise' in data ? data.insurancePaise : 0)
+          + data.otherDeductionPaise
+        );
     }
 
     function isValidSalarySlipMetadata(data) {
@@ -965,10 +994,16 @@ service cloud.firestore {
     }
 
     function isValidSalarySlip(data) {
-      let saleId = data.get('saleId', '');
-      let gender = data.get('gender', '');
-      let category = data.get('category', '');
-      return data.keys().hasOnly([
+      return data.keys().hasAll([
+          'slipId', 'monthKey', 'employeeId', 'authUid', 'employeeName', 'branchId', 'branchName',
+          'totalDays', 'paidDays', 'lopDays', 'weeklyOffDays', 'paidLeaveDays', 'overtimeHours',
+          'basicPaise', 'hraPaise', 'conveyancePaise', 'specialAllowancePaise',
+          'overtimePaise', 'incentivePaise', 'otherEarningsPaise', 'grossEarningsPaise',
+          'pfPaise', 'esicPaise', 'ptPaise', 'advanceRecoveryPaise', 'tdsPaise',
+          'otherDeductionPaise', 'totalDeductionsPaise', 'netPayablePaise',
+          'employeeVisible', 'uploadedByEmail', 'uploadedAt', 'updatedAt'
+        ])
+        && data.keys().hasOnly([
           'slipId', 'monthKey', 'employeeId', 'saleId', 'authUid', 'employeeName', 'branchId', 'branchName',
           'departmentId', 'departmentName', 'designation', 'gender', 'category', 'dateOfJoining',
           'panNumber', 'uanNumber', 'pfNumber', 'esicNumber',
@@ -986,33 +1021,35 @@ service cloud.firestore {
           'employeeVisible', 'uploadedByEmail', 'uploadedAt', 'updatedAt'
         ])
         && isValidSalarySlipMetadata(data)
-        && data.monthKey is string && data.monthKey.matches('^[0-9]{4}-[0-9]{2}$')
+        && isValidMonthKey(data.monthKey)
         && isValidId(data.employeeId)
-        && saleId is string && saleId.size() <= 40
+        && isOptionalString(data, 'saleId', 40)
         && data.authUid is string && data.authUid.size() <= 128
-        && data.employeeName is string && data.employeeName.size() >= 1 && data.employeeName.size() <= 120
+        && isNonEmptyString(data.employeeName, 120)
         && isValidId(data.branchId)
-        && data.branchName is string && data.branchName.size() >= 1 && data.branchName.size() <= 120
-        && data.get('departmentId', '') in ['', 'SAREE', 'LADIES_WEAR', 'KIDS_WEAR', 'MENS_WEAR', 'NON_APPARELS']
-        && gender is string && gender.size() <= 20
-        && category is string && category.size() <= 40
-        && data.totalDays >= 0 && data.totalDays <= 31
-        && data.get('presentDays', 0) >= 0
-        && data.paidDays >= 0 && data.paidDays <= 31
-        && data.lopDays >= 0 && data.weeklyOffDays >= 0 && data.paidLeaveDays >= 0
-        && data.get('overtimeDays', 0) >= 0
-        && data.overtimeHours >= 0
-        && data.get('monthlySalaryRatePaise', 0) >= 0
-        && data.get('monthlyGrossRatePaise', 0) >= 0
+        && isNonEmptyString(data.branchName, 120)
+        && isOptionalDepartmentId(data, 'departmentId')
+        && isOptionalString(data, 'gender', 20)
+        && isOptionalString(data, 'category', 40)
+        && (data.totalDays is int || data.totalDays is float) && data.totalDays >= 0 && data.totalDays <= 31
+        && isOptionalNonNegNumber(data, 'presentDays')
+        && (data.paidDays is int || data.paidDays is float) && data.paidDays >= 0 && data.paidDays <= 31
+        && (data.lopDays is int || data.lopDays is float) && data.lopDays >= 0
+        && (data.weeklyOffDays is int || data.weeklyOffDays is float) && data.weeklyOffDays >= 0
+        && (data.paidLeaveDays is int || data.paidLeaveDays is float) && data.paidLeaveDays >= 0
+        && isOptionalNonNegNumber(data, 'overtimeDays')
+        && (data.overtimeHours is int || data.overtimeHours is float) && data.overtimeHours >= 0
+        && isOptionalNonNegInt(data, 'monthlySalaryRatePaise')
+        && isOptionalNonNegInt(data, 'monthlyGrossRatePaise')
         && isValidSalarySlipEarnings(data)
         && isValidSalarySlipDeductions(data)
         && data.netPayablePaise is int
         && data.netPayablePaise == (data.grossEarningsPaise - data.totalDeductionsPaise)
-        && data.get('paymentMode', '') in ['', 'BANK', 'NEFT', 'DCR', 'CASH', 'UPI', 'CHEQUE']
+        && (!('paymentMode' in data) || data.paymentMode in ['', 'BANK', 'NEFT', 'DCR', 'CASH', 'UPI', 'CHEQUE'])
         && data.employeeVisible is bool
-        && data.uploadedByEmail is string && data.uploadedByEmail.size() >= 1 && data.uploadedByEmail.size() <= 180
-        && data.uploadedAt is string && data.uploadedAt.size() >= 1 && data.uploadedAt.size() <= 40
-        && data.updatedAt is string && data.updatedAt.size() >= 1 && data.updatedAt.size() <= 40;
+        && isNonEmptyString(data.uploadedByEmail, 180)
+        && isNonEmptyString(data.uploadedAt, 40)
+        && isNonEmptyString(data.updatedAt, 40);
     }
 
     // Privacy-Isolated 12-Branch Birthday Profile (STRICTLY MM-DD only; ZERO birth year, phone, PAN, bank, or salary fields)

@@ -66,9 +66,9 @@ import {
   downloadDcrCashExportXlsx,
   downloadStatutoryComplianceXlsx,
 } from '../../services/branchReportsExportService';
-import { resolveCanonicalBranchName } from '../../lib/incentiveEngine';
-import { saveEmployee } from '../../services/incentiveService';
 import {
+  bulkAddMissingEmployeesFromSalaryRows,
+  bulkSyncMatchedEmployeesFromSalaryRows,
   deleteSalarySlip,
   deleteSalarySlipsBatch,
   moveSalarySlipsToMonthBatch,
@@ -134,6 +134,7 @@ export function SalarySlipsManager({
   } | null>(null);
   const [publishing, setPublishing] = useState(false);
   const [bulkAddingMissing, setBulkAddingMissing] = useState(false);
+  const [syncingMasterBulk, setSyncingMasterBulk] = useState(false);
   const [loadingPresetSheet, setLoadingPresetSheet] = useState(false);
   const [exportingType, setExportingType] = useState<string | null>(null);
   const [feedback, setFeedback] = useState<{ type: 'ok' | 'err'; text: string } | null>(null);
@@ -158,6 +159,14 @@ export function SalarySlipsManager({
             (r) => r.errorCode === 'EMPLOYEE_NOT_FOUND' || !r.matchedEmployee,
           )
         : [],
+    [parseSummary],
+  );
+
+  const masterSyncableCount = useMemo(
+    () =>
+      parseSummary
+        ? parseSummary.validRows.filter((r) => r.willSyncMasterFields).length
+        : 0,
     [parseSummary],
   );
 
@@ -571,105 +580,137 @@ export function SalarySlipsManager({
 
   const handleBulkAddAllMissing = async () => {
     if (missingEmployeeRows.length === 0) return;
+    if (branches.length === 0) {
+      setFeedback({
+        type: 'err',
+        text: 'No branch found in Branch Master. Add branches first before bulk-adding employees.',
+      });
+      return;
+    }
+
     setBulkAddingMissing(true);
     setFeedback(null);
     try {
-      const existingById = new Map<string, Employee>();
+      const addRes = await bulkAddMissingEmployeesFromSalaryRows({
+        missingRows: missingEmployeeRows,
+        existingEmployees: effectiveEmployees,
+        branches,
+      });
+
+      let nextRawRows = uploadedRawRows;
+      for (const ov of addRes.rawRowIdOverrides) {
+        nextRawRows = applyEmployeeIdOverrideToRawRows(
+          nextRawRows,
+          ov.rowNumber,
+          ov.targetEmployeeId,
+        );
+      }
+
+      const mergedById = new Map<string, Employee>();
       for (const emp of effectiveEmployees) {
-        existingById.set(emp.employeeId.trim().toUpperCase(), emp);
+        mergedById.set(emp.employeeId.trim().toUpperCase(), emp);
       }
       const nextSessionMap: Record<string, Employee> = { ...sessionEmployeesMap };
-      let addedCount = 0;
-      let skippedCount = 0;
-
-      const defaultBranch = branches[0];
-      if (!defaultBranch) {
-        throw new Error('No branch found in Branch Master. Add branches first.');
+      for (const emp of [...addRes.liveExistingMatches, ...addRes.createdEmployees]) {
+        const key = emp.employeeId.trim().toUpperCase();
+        mergedById.set(key, emp);
+        nextSessionMap[key] = emp;
       }
 
-      const resolveBranchForRow = (rawBranch?: string): Branch => {
-        const raw = (rawBranch || '').trim();
-        if (!raw) return defaultBranch;
-        const canonical = resolveCanonicalBranchName(raw).toLowerCase();
-        const found = branches.find(
-          (b) =>
-            b.branchName.toLowerCase() === canonical ||
-            b.branchCode.toLowerCase() === raw.toLowerCase() ||
-            b.branchName.toLowerCase().includes(raw.toLowerCase()) ||
-            raw.toLowerCase().includes(b.branchName.toLowerCase()),
-        );
-        return found || defaultBranch;
-      };
+      let mergedEmployees = Array.from(mergedById.values());
+      let reparsed = parseSalarySheetRows(nextRawRows, mergedEmployees, uploadMonth);
 
-      const seenInBatch = new Set<string>();
-      for (const row of missingEmployeeRows) {
-        const cleanId = (row.employeeId || '').trim();
-        const cleanName = row.employeeName && row.employeeName !== '—' ? row.employeeName.trim() : '';
-        if (!cleanId || !cleanName) {
-          skippedCount += 1;
-          continue;
-        }
-        const key = cleanId.toUpperCase();
-        if (existingById.has(key) || seenInBatch.has(key)) continue;
-        seenInBatch.add(key);
-
-        const branch = resolveBranchForRow(row.rawBranch);
-        const cleanLoginSuffix = cleanId.replace(/[^a-zA-Z0-9_-]/g, '').toUpperCase();
-        const loginId = cleanLoginSuffix.startsWith('HOM')
-          ? cleanLoginSuffix.slice(0, 40)
-          : `HOM${cleanLoginSuffix}`.slice(0, 40);
-
-        try {
-          const { employee } = await saveEmployee({
-            employeeId: cleanId,
-            saleId: (row.saleId || '').trim(),
-            loginId,
-            fullName: cleanName,
-            branchId: branch.branchId,
-            branchName: branch.branchName,
-            departmentId: row.resolvedDepartment?.id || '',
-            departmentName: row.resolvedDepartment ? undefined : row.customDepartmentName || undefined,
-            designation:
-              row.designation && row.designation !== 'Employee'
-                ? row.designation.trim()
-                : 'Sales Executive',
-            gender: (row.gender || '').trim(),
-            category: (row.category || '').trim(),
-            dateOfJoining: (row.dateOfJoining || '').trim(),
-            panNumber: (row.panNumber || '').trim(),
-            uanNumber: (row.uanNumber || '').trim(),
-            pfNumber: (row.pfNumber || '').trim(),
-            esicNumber: (row.esicNumber || '').trim(),
-            phone: (row.phone || '').trim(),
-            bankName: (row.bankName || '').trim(),
-            bankAccountMasked: (row.bankAccountMasked || '').trim(),
-            bankIfsc: (row.bankIfsc || '').trim(),
-            status: 'ACTIVE',
-            mustChangePassword: true,
-            existing: null,
-          });
-          existingById.set(key, employee);
-          nextSessionMap[key] = employee;
-          addedCount += 1;
-        } catch {
-          skippedCount += 1;
+      let syncedCount = 0;
+      let syncFailedCount = 0;
+      let syncFirstErr = '';
+      if (syncMasterData && reparsed.validRows.some((r) => r.willSyncMasterFields)) {
+        const syncRes = await bulkSyncMatchedEmployeesFromSalaryRows({
+          validRows: reparsed.validRows,
+          allEmployees: mergedEmployees,
+          incentives,
+          visibilitySettings,
+        });
+        syncedCount = syncRes.updatedCount;
+        syncFailedCount = syncRes.failedRows.length;
+        syncFirstErr = syncRes.failedRows[0]?.error || '';
+        if (syncRes.updatedEmployees.length > 0) {
+          for (const emp of syncRes.updatedEmployees) {
+            const key = emp.employeeId.trim().toUpperCase();
+            mergedById.set(key, emp);
+            nextSessionMap[key] = emp;
+          }
+          mergedEmployees = Array.from(mergedById.values());
+          reparsed = parseSalarySheetRows(nextRawRows, mergedEmployees, uploadMonth);
         }
       }
 
-      const mergedEmployees = Array.from(existingById.values());
+      setUploadedRawRows(nextRawRows);
       setSessionEmployeesMap(nextSessionMap);
-      setParseSummary(parseSalarySheetRows(uploadedRawRows, mergedEmployees, uploadMonth));
-      setFeedback({
-        type: addedCount > 0 ? 'ok' : 'err',
-        text:
-          addedCount > 0
-            ? `Bulk-added ${addedCount} missing employee(s) to Employee Master and re-validated this salary sheet.${
-                skippedCount > 0 ? ` (${skippedCount} row(s) skipped due to missing ID/Name.)` : ''
-              }`
-            : 'No missing employees could be bulk-added. Ensure each row has a valid Employee ID and Name.',
-      });
-      if (addedCount > 0) {
+      setParseSummary(reparsed);
+
+      if (addRes.addedCount > 0 || syncedCount > 0) {
+        const parts: string[] = [];
+        if (addRes.addedCount > 0) {
+          parts.push(`Bulk-added ${addRes.addedCount} missing employee(s) to Employee Master`);
+        }
+        if (syncedCount > 0) {
+          parts.push(`auto-updated ${syncedCount} existing Master profile(s)`);
+        }
+        if (addRes.liveExistingMatches.length > 0 && addRes.addedCount === 0) {
+          parts.push(
+            `linked ${addRes.liveExistingMatches.length} employee(s) already in Employee Master`,
+          );
+        }
+        if (addRes.saleIdConflicts.length > 0) {
+          parts.push(
+            `${addRes.saleIdConflicts.length} duplicate Sale ID(s) safely omitted to avoid conflict`,
+          );
+        }
+        if (addRes.invalidRows.length > 0) {
+          parts.push(`${addRes.invalidRows.length} row(s) skipped (${addRes.invalidRows[0].reason})`);
+        }
+        if (addRes.failedRows.length + syncFailedCount > 0) {
+          const sampleErr = addRes.failedRows[0]?.error || syncFirstErr;
+          parts.push(
+            `${addRes.failedRows.length + syncFailedCount} row(s) could not be saved${
+              sampleErr ? `: ${sampleErr}` : ''
+            }`,
+          );
+        }
+        const authNote =
+          addRes.addedCount > 0
+            ? ' When ready for staff login, click "Activate Pending Logins" in Employee Master.'
+            : '';
+        setFeedback({
+          type: 'ok',
+          text: `${parts.join(' · ')}. Re-validated sheet: ${reparsed.validRows.length} valid slip(s) ready to publish.${authNote}`,
+        });
         void onRefresh();
+      } else if (addRes.failedRows.length > 0) {
+        const firstFail = addRes.failedRows[0];
+        setFeedback({
+          type: 'err',
+          text: `Bulk add failed for ${addRes.failedRows.length} row(s). First error [${firstFail.employeeId} · ${firstFail.fullName}]: ${firstFail.error}`,
+        });
+      } else if (addRes.liveExistingMatches.length > 0 && addRes.invalidRows.length === 0) {
+        setFeedback({
+          type: 'ok',
+          text: `All ${addRes.liveExistingMatches.length} employee(s) already exist in Employee Master. Re-validated sheet: ${reparsed.validRows.length} valid slip(s) ready.`,
+        });
+        void onRefresh();
+      } else if (addRes.invalidRows.length > 0) {
+        setFeedback({
+          type: 'err',
+          text: `Could not bulk-add ${addRes.invalidRows.length} row(s): ${addRes.invalidRows
+            .slice(0, 2)
+            .map((r) => r.reason)
+            .join(' ')}`,
+        });
+      } else {
+        setFeedback({
+          type: 'err',
+          text: 'No missing employee rows required creation. Check validation details below.',
+        });
       }
     } catch (err) {
       setFeedback({
@@ -678,6 +719,69 @@ export function SalarySlipsManager({
       });
     } finally {
       setBulkAddingMissing(false);
+    }
+  };
+
+  const handleBulkSyncMatchedMaster = async () => {
+    if (!parseSummary || parseSummary.validRows.length === 0) return;
+    setSyncingMasterBulk(true);
+    setFeedback(null);
+    try {
+      const syncRes = await bulkSyncMatchedEmployeesFromSalaryRows({
+        validRows: parseSummary.validRows,
+        allEmployees: effectiveEmployees,
+        incentives,
+        visibilitySettings,
+      });
+
+      const mergedById = new Map<string, Employee>();
+      for (const emp of effectiveEmployees) {
+        mergedById.set(emp.employeeId.trim().toUpperCase(), emp);
+      }
+      const nextSessionMap: Record<string, Employee> = { ...sessionEmployeesMap };
+      for (const emp of syncRes.updatedEmployees) {
+        const key = emp.employeeId.trim().toUpperCase();
+        mergedById.set(key, emp);
+        nextSessionMap[key] = emp;
+      }
+
+      const mergedEmployees = Array.from(mergedById.values());
+      setSessionEmployeesMap(nextSessionMap);
+      setParseSummary(parseSalarySheetRows(uploadedRawRows, mergedEmployees, uploadMonth));
+
+      if (syncRes.updatedCount > 0) {
+        const failSuffix =
+          syncRes.failedRows.length > 0
+            ? ` (${syncRes.failedRows.length} failed: ${syncRes.failedRows[0].error})`
+            : '';
+        setFeedback({
+          type: 'ok',
+          text: `Auto-updated ${syncRes.updatedCount} Employee Master record(s)${
+            syncRes.departmentsSynced > 0
+              ? ` · ${syncRes.departmentsSynced} department(s) synced`
+              : ''
+          }.${failSuffix}`,
+        });
+        await onRefresh();
+      } else if (syncRes.failedRows.length > 0) {
+        const first = syncRes.failedRows[0];
+        setFeedback({
+          type: 'err',
+          text: `Employee Master auto-update failed [${first.employeeId} · ${first.fullName}]: ${first.error}`,
+        });
+      } else {
+        setFeedback({
+          type: 'ok',
+          text: 'All matched employees are already up-to-date in Employee Master.',
+        });
+      }
+    } catch (err) {
+      setFeedback({
+        type: 'err',
+        text: err instanceof Error ? err.message : 'Unable to sync Employee Master fields.',
+      });
+    } finally {
+      setSyncingMasterBulk(false);
     }
   };
 
@@ -1052,6 +1156,22 @@ export function SalarySlipsManager({
                 </div>
 
                 <div className="flex flex-wrap items-center gap-2">
+                  {masterSyncableCount > 0 && (
+                    <button
+                      type="button"
+                      disabled={publishing || syncingMasterBulk || bulkAddingMissing}
+                      onClick={() => void handleBulkSyncMatchedMaster()}
+                      className="h-9 px-3 rounded-lg border border-[#0F1F3D]/30 bg-white hover:bg-slate-50 text-xs font-semibold text-[#0F1F3D] inline-flex items-center gap-1.5 cursor-pointer disabled:opacity-50"
+                      title="Immediately auto-update Department, Sales ID, DOJ, Mobile, Statutory & Bank details onto matching Employee Master records"
+                    >
+                      <UserCheck className="w-3.5 h-3.5 text-[#0F1F3D]" />
+                      <span>
+                        {syncingMasterBulk
+                          ? 'Updating Master...'
+                          : `Auto-Update Master (${masterSyncableCount})`}
+                      </span>
+                    </button>
+                  )}
                   <button
                     type="button"
                     disabled={publishing || parseSummary.validRows.length === 0}

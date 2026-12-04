@@ -18,15 +18,19 @@ import {
   resolveCanonicalDepartment,
 } from '../lib/departmentLeaderboardEngine';
 import {
+  buildMissingEmployeeRecordsFromSalaryRows,
   buildSalarySlipId,
   getEffectiveDepartmentId,
   normalizeSalaryPaymentMode,
+  type MissingSalaryEmployeeInvalidRow,
+  type MissingSalaryEmployeeSaleIdConflict,
   type ParsedSalaryRow,
 } from '../lib/salarySlipEngine';
 import { buildActiveAuthUidRecord } from '../lib/employeeRecordHelpers';
 import { recomputeAndSaveDepartmentRankings } from './departmentVisibilityService';
 import type {
   AuditLog,
+  Branch,
   DepartmentId,
   Employee,
   PortalVisibilitySettings,
@@ -454,27 +458,30 @@ export async function publishSalarySlipsBatch(params: {
   }
 
   // Pre-check Payroll Locks for all affected months so Admins get a clear actionable message instead of raw PERMISSION_DENIED
+  let lockDiagSummary = 'locks=unchecked';
   try {
     const lockSnap = await getDoc(doc(db, 'portal_settings', 'payroll_locks'));
     if (lockSnap.exists()) {
       const lockData = lockSnap.data() as { lockedMonths?: unknown };
-      const lockedSet = new Set(
-        Array.isArray(lockData.lockedMonths)
-          ? lockData.lockedMonths.map((m) => String(m || '').trim())
-          : [],
-      );
+      const lockedArr = Array.isArray(lockData.lockedMonths)
+        ? lockData.lockedMonths.map((m) => String(m || '').trim())
+        : [];
+      lockDiagSummary = `locks=exists(${JSON.stringify(lockedArr)})`;
+      const lockedSet = new Set(lockedArr);
       const blockedMonths = Array.from(affectedMonths).filter((mk) => lockedSet.has(mk));
       if (blockedMonths.length > 0) {
         throw new Error(
           `Payroll-Locked: Month ${blockedMonths.join(', ')} is locked by the Main Owner. Unlock it in Pro Insights & Loans -> Payroll Governance before publishing.`,
         );
       }
+    } else {
+      lockDiagSummary = 'locks=none';
     }
   } catch (lockErr) {
     if (lockErr instanceof Error && lockErr.message.startsWith('Payroll-Locked:')) {
       throw lockErr;
     }
-    // Non-blocking if lock settings doc does not exist yet or read transiently fails
+    lockDiagSummary = `locks=err(${lockErr instanceof Error ? lockErr.message : String(lockErr)})`;
   }
 
   try {
@@ -715,8 +722,12 @@ export async function publishSalarySlipsBatch(params: {
           }
           await setDoc(op.ref, payload);
         } catch (slipErr) {
-          const detail = `Salary slip write failed for ${payload.employeeName} (Emp ID: ${payload.employeeId}, Branch ID: ${payload.branchId}, Month: ${payload.monthKey}, Slip ID: ${payload.slipId}, Gross: ${payload.grossEarningsPaise}, Ded: ${payload.totalDeductionsPaise}, Net: ${payload.netPayablePaise}, Mode: "${payload.paymentMode || ''}"${liveMetaSummary}).`;
-          console.error(detail, slipErr);
+          const badNumbers = Object.entries(payload)
+            .filter(([k, v]) => k.endsWith('Paise') && (!Number.isInteger(v) || (k !== 'netPayablePaise' && Number(v) < 0)))
+            .map(([k, v]) => `${k}=${String(v)}`);
+          const payloadMeta = `keys=${Object.keys(payload).length}, deptId="${payload.departmentId || ''}", deptName="${payload.departmentName || ''}", desig="${payload.designation}", days=[${payload.totalDays},${payload.presentDays ?? '-'},${payload.paidDays},${payload.lopDays},${payload.weeklyOffDays},${payload.paidLeaveDays},${payload.overtimeDays ?? '-'},${payload.overtimeHours}], vis=${String(payload.employeeVisible)}, authUidLen=${payload.authUid.length}, by="${payload.uploadedByEmail}", at="${payload.uploadedAt}", upd="${payload.updatedAt}", badNums=[${badNumbers.join(',')}], ${lockDiagSummary}`;
+          const detail = `Salary slip write failed for ${payload.employeeName} (Emp ID: ${payload.employeeId}, Branch ID: ${payload.branchId}, Month: ${payload.monthKey}, Slip ID: ${payload.slipId}, Gross: ${payload.grossEarningsPaise}, Ded: ${payload.totalDeductionsPaise}, Net: ${payload.netPayablePaise}, Mode: "${payload.paymentMode || ''}"${liveMetaSummary}, ${payloadMeta}).`;
+          console.error(detail, slipErr, payload);
           handleFirestoreError(
             new Error(`${slipErr instanceof Error ? slipErr.message : String(slipErr)} — ${detail}`),
             OperationType.WRITE,
@@ -1215,4 +1226,375 @@ export async function updatePublishedSalarySlipByOwner(
   }
 
   return updated;
+}
+
+export interface BulkAddMissingEmployeesResult {
+  addedCount: number;
+  createdEmployees: Employee[];
+  liveExistingMatches: Employee[];
+  alreadyInMasterRows: Array<{ rowNumber: number; employeeId: string; fullName: string }>;
+  rawRowIdOverrides: Array<{ rowNumber: number; targetEmployeeId: string }>;
+  invalidRows: MissingSalaryEmployeeInvalidRow[];
+  saleIdConflicts: MissingSalaryEmployeeSaleIdConflict[];
+  failedRows: Array<{ employeeId: string; fullName: string; error: string }>;
+}
+
+/**
+ * Bulk-adds missing employees detected during Salary Register upload cleanly using
+ * atomic Firestore WriteBatches (no Firebase Auth rate-limiting or Sale ID abort crashes).
+ * Reconciles live Firestore `employees` first so already-created records are never overwritten.
+ */
+export async function bulkAddMissingEmployeesFromSalaryRows(params: {
+  missingRows: ParsedSalaryRow[];
+  existingEmployees: Employee[];
+  branches: Branch[];
+}): Promise<BulkAddMissingEmployeesResult> {
+  const { missingRows, existingEmployees, branches } = params;
+  const now = new Date().toISOString();
+
+  // Merge client list with live Firestore `employees` so stale UI state never causes createdAt/authUid mismatch
+  const mergedByKey = new Map<string, Employee>();
+  for (const emp of existingEmployees) {
+    const k = (emp.employeeId || '').trim().toUpperCase();
+    if (k) mergedByKey.set(k, emp);
+  }
+  const liveExistingMatches: Employee[] = [];
+  try {
+    const liveSnap = await getDocs(collection(db, 'employees'));
+    for (const d of liveSnap.docs) {
+      const liveEmp = d.data() as Employee;
+      const k = (liveEmp.employeeId || d.id || '').trim().toUpperCase();
+      if (k) {
+        mergedByKey.set(k, liveEmp);
+      }
+    }
+  } catch {
+    // Graceful fallback to caller-supplied employee list if full collection read is unavailable
+  }
+
+  const authoritativeEmployees = Array.from(mergedByKey.values());
+  const plan = buildMissingEmployeeRecordsFromSalaryRows({
+    missingRows,
+    existingEmployees: authoritativeEmployees,
+    branches,
+    nowIso: now,
+  });
+
+  for (const already of plan.alreadyInMasterRows) {
+    const found = mergedByKey.get(already.employeeId.trim().toUpperCase());
+    if (found) liveExistingMatches.push(found);
+  }
+
+  const createdEmployees: Employee[] = [];
+  const failedRows: Array<{ employeeId: string; fullName: string; error: string }> = [];
+
+  for (let i = 0; i < plan.newEmployees.length; i += 100) {
+    const chunk = plan.newEmployees.slice(i, i + 100);
+    try {
+      const wb = writeBatch(db);
+      for (const emp of chunk) {
+        wb.set(doc(db, 'employees', emp.employeeId), emp);
+      }
+      await wb.commit();
+      createdEmployees.push(...chunk);
+    } catch {
+      // Per-employee self-healing fallback so 1 bad record never blocks the rest and exact error is captured
+      for (const emp of chunk) {
+        const ref = doc(db, 'employees', emp.employeeId);
+        try {
+          const snap = await getDoc(ref);
+          if (snap.exists()) {
+            const liveEmp = snap.data() as Employee;
+            liveExistingMatches.push(liveEmp);
+          } else {
+            await setDoc(ref, emp);
+            createdEmployees.push(emp);
+          }
+        } catch (err) {
+          failedRows.push({
+            employeeId: emp.employeeId,
+            fullName: emp.fullName,
+            error: err instanceof Error ? err.message : String(err),
+          });
+        }
+      }
+    }
+  }
+
+  if (createdEmployees.length > 0) {
+    try {
+      await writeSalaryAuditLog({
+        action: 'BULK_EMPLOYEES_ADDED_FROM_SALARY',
+        targetType: 'employees',
+        targetId: `BULK_${createdEmployees.length}`,
+        summary: `Bulk-added ${createdEmployees.length} missing employee(s) to Employee Master directly from uploaded payroll register${
+          plan.saleIdConflicts.length > 0
+            ? ` (${plan.saleIdConflicts.length} duplicate Sale ID(s) safely omitted)`
+            : ''
+        }.`,
+      });
+    } catch {
+      // Non-blocking audit log
+    }
+  }
+
+  return {
+    addedCount: createdEmployees.length,
+    createdEmployees,
+    liveExistingMatches,
+    alreadyInMasterRows: plan.alreadyInMasterRows,
+    rawRowIdOverrides: plan.rawRowIdOverrides,
+    invalidRows: plan.invalidRows,
+    saleIdConflicts: plan.saleIdConflicts,
+    failedRows,
+  };
+}
+
+export interface BulkSyncMatchedEmployeesResult {
+  updatedCount: number;
+  departmentsSynced: number;
+  updatedEmployees: Employee[];
+  failedRows: Array<{ employeeId: string; fullName: string; error: string }>;
+  leaderboardsRefreshedMonths: number;
+}
+
+/**
+ * Syncs parsed salary-sheet Master fields (Department, Designation, Gender, Category, DOJ,
+ * PAN, UAN, PF, ESIC, Phone, Bank/Account/IFSC, and safe unowned Sale ID) onto existing
+ * Employee Master records immediately with Pillar 7 `active_auth_uids` atomicity.
+ */
+export async function bulkSyncMatchedEmployeesFromSalaryRows(params: {
+  validRows: ParsedSalaryRow[];
+  allEmployees: Employee[];
+  incentives?: PublishedIncentive[];
+  visibilitySettings?: PortalVisibilitySettings;
+}): Promise<BulkSyncMatchedEmployeesResult> {
+  const { validRows, allEmployees, incentives = [], visibilitySettings } = params;
+  const now = new Date().toISOString();
+
+  const empById = new Map<string, Employee>();
+  const saleIdOwnerMap = new Map<string, string>();
+  for (const emp of allEmployees) {
+    const k = (emp.employeeId || '').trim().toUpperCase();
+    if (!k) continue;
+    empById.set(k, emp);
+    const sid = (emp.saleId || '').trim().toUpperCase();
+    if (sid && !saleIdOwnerMap.has(sid)) {
+      saleIdOwnerMap.set(sid, k);
+    }
+  }
+
+  const syncOps: Array<{
+    emp: Employee;
+    empPatch: Record<string, unknown>;
+    nextDeptId?: DepartmentId | '';
+  }> = [];
+
+  for (const row of validRows) {
+    if (!row.willSyncMasterFields) continue;
+    const emp = empById.get((row.employeeId || '').trim().toUpperCase());
+    if (!emp) continue;
+
+    const cleanEmployeeId = emp.employeeId.trim();
+    const empPatch: Record<string, unknown> = { updatedAt: now };
+    let nextDeptId: DepartmentId | '' | undefined;
+
+    if ((emp.role as string) !== 'EMPLOYEE') {
+      empPatch.role = 'EMPLOYEE';
+    }
+    if (typeof emp.mustChangePassword !== 'boolean') {
+      empPatch.mustChangePassword = true;
+    }
+    if (typeof emp.credentialsProvisioned !== 'boolean') {
+      empPatch.credentialsProvisioned = Boolean(emp.authUid);
+    }
+
+    if (row.resolvedDepartment && emp.departmentId !== row.resolvedDepartment.id) {
+      empPatch.departmentId = row.resolvedDepartment.id;
+      empPatch.departmentName = row.resolvedDepartment.name;
+      nextDeptId = row.resolvedDepartment.id;
+    } else if (
+      !row.resolvedDepartment &&
+      row.customDepartmentName &&
+      (Boolean(emp.departmentId) ||
+        (emp.departmentName || '').trim().toLowerCase() !==
+          row.customDepartmentName.toLowerCase())
+    ) {
+      empPatch.departmentId = '';
+      empPatch.departmentName = row.customDepartmentName.slice(0, 80);
+      nextDeptId = '';
+    }
+
+    if (
+      row.designation &&
+      row.designation.trim() &&
+      row.designation !== 'Employee' &&
+      row.designation.trim() !== emp.designation
+    ) {
+      empPatch.designation = row.designation.trim().slice(0, 80);
+    } else if (!emp.designation || !emp.designation.trim()) {
+      empPatch.designation = 'Sales Executive';
+    }
+
+    if (row.gender && row.gender.trim() && row.gender.trim() !== (emp.gender || '')) {
+      empPatch.gender = row.gender.trim().slice(0, 20);
+    }
+    if (row.category && row.category.trim() && row.category.trim() !== (emp.category || '')) {
+      empPatch.category = row.category.trim().slice(0, 40);
+    }
+    if (row.saleId && !emp.saleId) {
+      const candidateSaleId = row.saleId.trim().toUpperCase().slice(0, 40);
+      const ownerEmpId = saleIdOwnerMap.get(candidateSaleId);
+      if (!ownerEmpId || ownerEmpId === cleanEmployeeId.toUpperCase()) {
+        empPatch.saleId = candidateSaleId;
+        saleIdOwnerMap.set(candidateSaleId, cleanEmployeeId.toUpperCase());
+      }
+    }
+    if (row.dateOfJoining && row.dateOfJoining !== (emp.dateOfJoining || '')) {
+      empPatch.dateOfJoining = row.dateOfJoining.slice(0, 20);
+    }
+    if (row.panNumber && row.panNumber !== (emp.panNumber || '')) {
+      empPatch.panNumber = row.panNumber.slice(0, 20);
+    }
+    if (row.uanNumber && row.uanNumber !== (emp.uanNumber || '')) {
+      empPatch.uanNumber = row.uanNumber.slice(0, 24);
+    }
+    if (row.pfNumber && row.pfNumber !== (emp.pfNumber || '')) {
+      empPatch.pfNumber = row.pfNumber.slice(0, 32);
+    }
+    if (row.esicNumber && row.esicNumber !== (emp.esicNumber || '')) {
+      empPatch.esicNumber = row.esicNumber.slice(0, 32);
+    }
+    if (row.phone && row.phone !== (emp.phone || '')) {
+      empPatch.phone = row.phone.slice(0, 24);
+    }
+    if (row.bankName && row.bankName !== (emp.bankName || '')) {
+      empPatch.bankName = row.bankName.slice(0, 80);
+    }
+    if (row.bankAccountMasked && row.bankAccountMasked !== (emp.bankAccountMasked || '')) {
+      empPatch.bankAccountMasked = row.bankAccountMasked.slice(0, 32);
+    }
+    if (row.bankIfsc && row.bankIfsc !== (emp.bankIfsc || '')) {
+      empPatch.bankIfsc = row.bankIfsc.slice(0, 20);
+    }
+
+    if (Object.keys(empPatch).length > 1) {
+      syncOps.push({ emp, empPatch, nextDeptId });
+    }
+  }
+
+  const updatedEmpMap = new Map<string, Employee>();
+  const failedRows: Array<{ employeeId: string; fullName: string; error: string }> = [];
+  let updatedCount = 0;
+  let departmentsSynced = 0;
+
+  const appendActiveAuthSync = (
+    wb: ReturnType<typeof writeBatch>,
+    emp: Employee,
+    nextDeptId?: DepartmentId | '',
+  ) => {
+    const cleanUid = String(emp.authUid || '').trim();
+    if (cleanUid && VALID_ID_RE.test(cleanUid)) {
+      if (emp.status === 'ACTIVE') {
+        const safeDept = sanitizeDepartmentId(nextDeptId ?? emp.departmentId ?? '');
+        const activeDoc = buildActiveAuthUidRecord({
+          authUid: cleanUid,
+          employeeId: emp.employeeId,
+          departmentId: safeDept,
+          branchId: emp.branchId,
+          branchName: emp.branchName,
+          isBranchManager: emp.isBranchManager,
+          updatedAt: now,
+        });
+        wb.set(doc(db, 'active_auth_uids', cleanUid), activeDoc);
+      } else {
+        wb.delete(doc(db, 'active_auth_uids', cleanUid));
+      }
+    }
+  };
+
+  for (let i = 0; i < syncOps.length; i += 120) {
+    const chunk = syncOps.slice(i, i + 120);
+    try {
+      const wb = writeBatch(db);
+      for (const item of chunk) {
+        wb.update(doc(db, 'employees', item.emp.employeeId), item.empPatch);
+        appendActiveAuthSync(wb, item.emp, item.nextDeptId);
+      }
+      await wb.commit();
+      for (const item of chunk) {
+        const mergedEmp: Employee = {
+          ...item.emp,
+          ...(item.empPatch as Partial<Employee>),
+        };
+        updatedEmpMap.set(item.emp.employeeId.toUpperCase(), mergedEmp);
+        updatedCount += 1;
+        if (item.nextDeptId !== undefined && item.nextDeptId !== item.emp.departmentId) {
+          departmentsSynced += 1;
+        }
+      }
+    } catch {
+      for (const item of chunk) {
+        try {
+          const wb = writeBatch(db);
+          wb.update(doc(db, 'employees', item.emp.employeeId), item.empPatch);
+          appendActiveAuthSync(wb, item.emp, item.nextDeptId);
+          await wb.commit();
+          const mergedEmp: Employee = {
+            ...item.emp,
+            ...(item.empPatch as Partial<Employee>),
+          };
+          updatedEmpMap.set(item.emp.employeeId.toUpperCase(), mergedEmp);
+          updatedCount += 1;
+          if (item.nextDeptId !== undefined && item.nextDeptId !== item.emp.departmentId) {
+            departmentsSynced += 1;
+          }
+        } catch (err) {
+          failedRows.push({
+            employeeId: item.emp.employeeId,
+            fullName: item.emp.fullName,
+            error: err instanceof Error ? err.message : String(err),
+          });
+        }
+      }
+    }
+  }
+
+  let leaderboardsRefreshedMonths = 0;
+  if (departmentsSynced > 0 && incentives.length > 0) {
+    try {
+      const refreshedEmployees = allEmployees.map(
+        (e) => updatedEmpMap.get(e.employeeId.toUpperCase()) || e,
+      );
+      const rankRes = await recomputeAndSaveDepartmentRankings({
+        employees: refreshedEmployees,
+        incentives,
+        visibilitySettings,
+      });
+      leaderboardsRefreshedMonths = rankRes.monthsProcessed;
+    } catch {
+      // Non-blocking leaderboard refresh
+    }
+  }
+
+  if (updatedCount > 0) {
+    try {
+      await writeSalaryAuditLog({
+        action: 'BULK_EMPLOYEE_MASTER_SYNCED_FROM_SALARY',
+        targetType: 'employees',
+        targetId: `SYNC_${updatedCount}`,
+        summary: `Auto-updated ${updatedCount} Employee Master profile(s) (${departmentsSynced} department(s) synced) directly from uploaded salary register.`,
+      });
+    } catch {
+      // Non-blocking audit log
+    }
+  }
+
+  return {
+    updatedCount,
+    departmentsSynced,
+    updatedEmployees: Array.from(updatedEmpMap.values()),
+    failedRows,
+    leaderboardsRefreshedMonths,
+  };
 }

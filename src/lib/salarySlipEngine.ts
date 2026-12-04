@@ -3,8 +3,10 @@ import {
   resolveCanonicalDepartment,
   type OfficialDepartment,
 } from './departmentLeaderboardEngine';
+import { sanitizeId } from './format';
 import { resolveCanonicalBranchName } from './incentiveEngine';
 import type {
+  Branch,
   DepartmentId,
   Employee,
   SalarySlip,
@@ -2201,4 +2203,302 @@ export function getEffectiveDepartmentId(
   emp: Employee,
 ): DepartmentId | '' {
   return parsedDept?.id || emp.departmentId || '';
+}
+
+function normalizeBranchMatchToken(raw: string): string {
+  return String(raw || '')
+    .trim()
+    .toUpperCase()
+    .replace(/[^A-Z0-9]/g, '');
+}
+
+export function resolveBranchForSalaryRow(
+  rawBranch: string | undefined,
+  branches: Branch[],
+): Branch | null {
+  if (!branches || branches.length === 0) return null;
+  const raw = String(rawBranch || '').trim();
+  if (!raw) return branches[0];
+
+  const canonical = resolveCanonicalBranchName(raw).toLowerCase();
+  const rawLower = raw.toLowerCase();
+  const rawToken = normalizeBranchMatchToken(raw);
+  const canonicalToken = normalizeBranchMatchToken(canonical);
+
+  const exact = branches.find(
+    (b) =>
+      b.branchName.trim().toLowerCase() === canonical ||
+      b.branchName.trim().toLowerCase() === rawLower ||
+      b.branchCode.trim().toLowerCase() === rawLower ||
+      b.branchId.trim().toLowerCase() === rawLower ||
+      normalizeBranchMatchToken(b.branchName) === rawToken ||
+      normalizeBranchMatchToken(b.branchName) === canonicalToken ||
+      normalizeBranchMatchToken(b.branchCode) === rawToken ||
+      normalizeBranchMatchToken(b.branchId) === rawToken,
+  );
+  if (exact) return exact;
+
+  const partial = branches.find(
+    (b) =>
+      b.branchName.trim().toLowerCase().includes(rawLower) ||
+      rawLower.includes(b.branchName.trim().toLowerCase()),
+  );
+  return partial || branches[0];
+}
+
+export interface MissingSalaryEmployeeInvalidRow {
+  rowNumber: number;
+  employeeId: string;
+  employeeName: string;
+  reason: string;
+}
+
+export interface MissingSalaryEmployeeSaleIdConflict {
+  rowNumber: number;
+  employeeId: string;
+  saleId: string;
+  ownerEmployeeId: string;
+}
+
+export interface MissingSalaryEmployeeBatchPlan {
+  newEmployees: Employee[];
+  rawRowIdOverrides: Array<{ rowNumber: number; targetEmployeeId: string }>;
+  alreadyInMasterRows: Array<{ rowNumber: number; employeeId: string; fullName: string }>;
+  invalidRows: MissingSalaryEmployeeInvalidRow[];
+  saleIdConflicts: MissingSalaryEmployeeSaleIdConflict[];
+}
+
+export function buildMissingEmployeeRecordsFromSalaryRows(params: {
+  missingRows: ParsedSalaryRow[];
+  existingEmployees: Employee[];
+  branches: Branch[];
+  nowIso: string;
+}): MissingSalaryEmployeeBatchPlan {
+  const { missingRows, existingEmployees, branches, nowIso } = params;
+
+  const existingById = new Map<string, Employee>();
+  const usedLoginIds = new Set<string>();
+  const saleIdOwnerMap = new Map<string, string>();
+
+  for (const emp of existingEmployees) {
+    const empKey = (emp.employeeId || '').trim().toUpperCase();
+    if (empKey) existingById.set(empKey, emp);
+    const loginKey = (emp.loginId || '').trim().toUpperCase();
+    if (loginKey) usedLoginIds.add(loginKey);
+    const saleKey = (emp.saleId || '').trim().toUpperCase();
+    if (saleKey && !saleIdOwnerMap.has(saleKey)) {
+      saleIdOwnerMap.set(saleKey, empKey || emp.employeeId);
+    }
+  }
+
+  const allocateUniqueLoginId = (cleanEmpId: string): string => {
+    const suffix = cleanEmpId.replace(/[^a-zA-Z0-9_-]/g, '').toUpperCase();
+    const base = (suffix.startsWith('HOM') ? suffix : `HOM${suffix}`).slice(0, 40);
+    const normalizedBase =
+      base.length >= 3 && /^[A-Z0-9_-]{3,40}$/.test(base)
+        ? base
+        : `HOM${suffix}`.padEnd(3, '0').slice(0, 40);
+
+    if (!usedLoginIds.has(normalizedBase)) {
+      usedLoginIds.add(normalizedBase);
+      return normalizedBase;
+    }
+    let counter = 2;
+    while (counter < 10000) {
+      const tag = `_${counter}`;
+      const candidate = `${normalizedBase.slice(0, 40 - tag.length)}${tag}`;
+      if (!usedLoginIds.has(candidate)) {
+        usedLoginIds.add(candidate);
+        return candidate;
+      }
+      counter += 1;
+    }
+    usedLoginIds.add(normalizedBase);
+    return normalizedBase;
+  };
+
+  const newEmployees: Employee[] = [];
+  const rawRowIdOverrides: Array<{ rowNumber: number; targetEmployeeId: string }> = [];
+  const alreadyInMasterRows: Array<{ rowNumber: number; employeeId: string; fullName: string }> = [];
+  const invalidRows: MissingSalaryEmployeeInvalidRow[] = [];
+  const saleIdConflicts: MissingSalaryEmployeeSaleIdConflict[] = [];
+  const seenInBatch = new Set<string>();
+
+  for (const row of missingRows) {
+    const rawId = (row.employeeId || '').trim();
+    const cleanName =
+      row.employeeName && row.employeeName !== '—' ? row.employeeName.trim().slice(0, 120) : '';
+
+    if (!rawId) {
+      invalidRows.push({
+        rowNumber: row.rowNumber,
+        employeeId: '',
+        employeeName: cleanName,
+        reason: `Row ${row.rowNumber}: Employee ID is blank.`,
+      });
+      continue;
+    }
+    if (!cleanName) {
+      invalidRows.push({
+        rowNumber: row.rowNumber,
+        employeeId: rawId,
+        employeeName: '',
+        reason: `Row ${row.rowNumber} (${rawId}): Employee Name is blank.`,
+      });
+      continue;
+    }
+
+    const cleanEmpId = /^[a-zA-Z0-9_-]{1,64}$/.test(rawId)
+      ? rawId
+      : sanitizeId(rawId).slice(0, 64);
+
+    if (!cleanEmpId || !/^[a-zA-Z0-9_-]{1,64}$/.test(cleanEmpId)) {
+      invalidRows.push({
+        rowNumber: row.rowNumber,
+        employeeId: rawId,
+        employeeName: cleanName,
+        reason: `Row ${row.rowNumber}: Employee ID "${rawId}" has invalid characters.`,
+      });
+      continue;
+    }
+
+    const key = cleanEmpId.toUpperCase();
+    const existingMatch = existingById.get(key);
+    if (existingMatch) {
+      alreadyInMasterRows.push({
+        rowNumber: row.rowNumber,
+        employeeId: existingMatch.employeeId,
+        fullName: existingMatch.fullName,
+      });
+      if (existingMatch.employeeId !== rawId) {
+        rawRowIdOverrides.push({
+          rowNumber: row.rowNumber,
+          targetEmployeeId: existingMatch.employeeId,
+        });
+      }
+      continue;
+    }
+
+    if (seenInBatch.has(key)) {
+      if (cleanEmpId !== rawId) {
+        rawRowIdOverrides.push({ rowNumber: row.rowNumber, targetEmployeeId: cleanEmpId });
+      }
+      continue;
+    }
+
+    const branch = resolveBranchForSalaryRow(row.rawBranch, branches);
+    if (!branch) {
+      invalidRows.push({
+        rowNumber: row.rowNumber,
+        employeeId: cleanEmpId,
+        employeeName: cleanName,
+        reason: 'No branch found in Branch Master. Add at least one branch first.',
+      });
+      continue;
+    }
+
+    seenInBatch.add(key);
+    if (cleanEmpId !== rawId) {
+      rawRowIdOverrides.push({ rowNumber: row.rowNumber, targetEmployeeId: cleanEmpId });
+    }
+
+    const loginId = allocateUniqueLoginId(cleanEmpId);
+    const authEmail = `${loginId.toLowerCase().replace(/[^a-z0-9_-]/g, '')}@auth.homfash.internal`.slice(
+      0,
+      180,
+    );
+
+    const rawSaleId = (row.saleId || '').trim();
+    const candidateSaleId = rawSaleId
+      ? sanitizeId(rawSaleId).toUpperCase().slice(0, 40)
+      : '';
+    let resolvedSaleId = '';
+    if (candidateSaleId) {
+      const currentOwner = saleIdOwnerMap.get(candidateSaleId);
+      if (currentOwner && currentOwner.toUpperCase() !== key) {
+        saleIdConflicts.push({
+          rowNumber: row.rowNumber,
+          employeeId: cleanEmpId,
+          saleId: candidateSaleId,
+          ownerEmployeeId: currentOwner,
+        });
+      } else {
+        resolvedSaleId = candidateSaleId;
+        saleIdOwnerMap.set(candidateSaleId, cleanEmpId);
+      }
+    }
+
+    const deptId = row.resolvedDepartment ? row.resolvedDepartment.id : '';
+    const deptName = row.resolvedDepartment
+      ? row.resolvedDepartment.name
+      : (row.customDepartmentName || '').trim().slice(0, 80);
+
+    const designation =
+      row.designation && row.designation !== 'Employee'
+        ? row.designation.trim().slice(0, 80)
+        : 'Sales Executive';
+
+    const gender = (row.gender || '').trim().slice(0, 20);
+    const category = (row.category || '').trim().slice(0, 40);
+    const dateOfJoining = (row.dateOfJoining || '').trim().slice(0, 20);
+    const panNumber = (row.panNumber || '').trim().toUpperCase().slice(0, 20);
+    const uanNumber = (row.uanNumber || '').trim().slice(0, 24);
+    const pfNumber = (row.pfNumber || '').trim().slice(0, 32);
+    const esicNumber = (row.esicNumber || '').trim().slice(0, 32);
+    const phone = (row.phone || '').trim().slice(0, 24);
+    const bankName = (row.bankName || '').trim().slice(0, 80);
+    const bankAccountMasked = (row.bankAccountMasked || '').trim().slice(0, 32);
+    const bankIfsc = (row.bankIfsc || '').trim().toUpperCase().slice(0, 20);
+    const monthlyGrossSalaryPaise =
+      typeof row.monthlyGrossRatePaise === 'number' &&
+      Number.isFinite(row.monthlyGrossRatePaise) &&
+      row.monthlyGrossRatePaise > 0
+        ? Math.round(row.monthlyGrossRatePaise)
+        : undefined;
+
+    const emp: Employee = {
+      employeeId: cleanEmpId,
+      ...(resolvedSaleId ? { saleId: resolvedSaleId } : {}),
+      loginId,
+      authEmail,
+      fullName: cleanName,
+      branchId: branch.branchId,
+      branchName: branch.branchName.trim().slice(0, 120),
+      ...(deptId
+        ? { departmentId: deptId, departmentName: deptName }
+        : deptName
+          ? { departmentId: '' as const, departmentName: deptName }
+          : {}),
+      designation: designation || 'Sales Executive',
+      ...(gender ? { gender } : {}),
+      ...(category ? { category } : {}),
+      ...(dateOfJoining ? { dateOfJoining } : {}),
+      ...(panNumber ? { panNumber } : {}),
+      ...(uanNumber ? { uanNumber } : {}),
+      ...(pfNumber ? { pfNumber } : {}),
+      ...(esicNumber ? { esicNumber } : {}),
+      ...(bankName ? { bankName } : {}),
+      ...(bankAccountMasked ? { bankAccountMasked } : {}),
+      ...(bankIfsc ? { bankIfsc } : {}),
+      ...(monthlyGrossSalaryPaise !== undefined ? { monthlyGrossSalaryPaise } : {}),
+      ...(phone ? { phone } : {}),
+      role: 'EMPLOYEE',
+      status: 'ACTIVE',
+      mustChangePassword: true,
+      credentialsProvisioned: false,
+      createdAt: nowIso,
+      updatedAt: nowIso,
+    };
+
+    newEmployees.push(emp);
+    existingById.set(key, emp);
+  }
+
+  return {
+    newEmployees,
+    rawRowIdOverrides,
+    alreadyInMasterRows,
+    invalidRows,
+    saleIdConflicts,
+  };
 }
