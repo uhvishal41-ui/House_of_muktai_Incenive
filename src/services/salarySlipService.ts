@@ -191,6 +191,18 @@ export function buildSanitizedSalarySlipForRules(
 
   const cleanEmployeeId = toBoundedString(merged.employeeId, 128);
   const cleanBranchId = toBoundedString(merged.branchId, 128);
+  const cleanDepartmentName = toBoundedString(merged.departmentName, 80);
+  const cleanDateOfJoining = toBoundedString(merged.dateOfJoining, 20);
+  const cleanPanNumber = toBoundedString(merged.panNumber, 20);
+  const cleanUanNumber = toBoundedString(merged.uanNumber, 24);
+  const cleanPfNumber = toBoundedString(merged.pfNumber, 32);
+  const cleanEsicNumber = toBoundedString(merged.esicNumber, 32);
+  const cleanBankName = toBoundedString(merged.bankName, 80);
+  const cleanBankAccountMasked = toBoundedString(merged.bankAccountMasked, 32);
+  const cleanBankIfsc = toBoundedString(merged.bankIfsc, 20);
+  const cleanPaymentReference = toBoundedString(merged.paymentReference, 120);
+  const cleanPaymentDate = toBoundedString(merged.paymentDate, 30);
+  const cleanRemarks = toBoundedString(merged.remarks, 240);
 
   return {
     slipId: toBoundedString(merged.slipId, 128),
@@ -202,18 +214,18 @@ export function buildSanitizedSalarySlipForRules(
     branchId: cleanBranchId,
     branchName: toBoundedString(merged.branchName, 120) || cleanBranchId || 'Branch',
     departmentId: sanitizeDepartmentId(merged.departmentId),
-    departmentName: toBoundedString(merged.departmentName, 80),
+    ...(cleanDepartmentName ? { departmentName: cleanDepartmentName } : {}),
     designation: toBoundedString(merged.designation, 80) || 'Employee',
     ...(cleanGender ? { gender: cleanGender } : {}),
     ...(cleanCategory ? { category: cleanCategory } : {}),
-    dateOfJoining: toBoundedString(merged.dateOfJoining, 20),
-    panNumber: toBoundedString(merged.panNumber, 20),
-    uanNumber: toBoundedString(merged.uanNumber, 24),
-    pfNumber: toBoundedString(merged.pfNumber, 32),
-    esicNumber: toBoundedString(merged.esicNumber, 32),
-    bankName: toBoundedString(merged.bankName, 80),
-    bankAccountMasked: toBoundedString(merged.bankAccountMasked, 32),
-    bankIfsc: toBoundedString(merged.bankIfsc, 20),
+    ...(cleanDateOfJoining ? { dateOfJoining: cleanDateOfJoining } : {}),
+    ...(cleanPanNumber ? { panNumber: cleanPanNumber } : {}),
+    ...(cleanUanNumber ? { uanNumber: cleanUanNumber } : {}),
+    ...(cleanPfNumber ? { pfNumber: cleanPfNumber } : {}),
+    ...(cleanEsicNumber ? { esicNumber: cleanEsicNumber } : {}),
+    ...(cleanBankName ? { bankName: cleanBankName } : {}),
+    ...(cleanBankAccountMasked ? { bankAccountMasked: cleanBankAccountMasked } : {}),
+    ...(cleanBankIfsc ? { bankIfsc: cleanBankIfsc } : {}),
     totalDays: toSafeAttendanceNumber(merged.totalDays, 31),
     ...(presentDays > 0 || merged.presentDays === 0 ? { presentDays } : {}),
     paidDays: toSafeAttendanceNumber(merged.paidDays, 31),
@@ -255,9 +267,9 @@ export function buildSanitizedSalarySlipForRules(
     totalDeductionsPaise,
     netPayablePaise,
     paymentMode: normalizeSalaryPaymentMode(String(merged.paymentMode || '')),
-    paymentReference: toBoundedString(merged.paymentReference, 120),
-    paymentDate: toBoundedString(merged.paymentDate, 30),
-    remarks: toBoundedString(merged.remarks, 240),
+    ...(cleanPaymentReference ? { paymentReference: cleanPaymentReference } : {}),
+    ...(cleanPaymentDate ? { paymentDate: cleanPaymentDate } : {}),
+    ...(cleanRemarks ? { remarks: cleanRemarks } : {}),
     employeeVisible: merged.employeeVisible !== false,
     uploadedByEmail: toBoundedString(merged.uploadedByEmail, 180) || 'admin@houseofmuktai.co.in',
     uploadedAt: toBoundedString(merged.uploadedAt, 40) || new Date().toISOString().slice(0, 40),
