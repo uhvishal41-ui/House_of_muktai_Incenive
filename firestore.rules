@@ -1687,7 +1687,7 @@ service cloud.firestore {
         && incoming().slipId == existing().slipId
         && incoming().monthKey == existing().monthKey
         && incoming().employeeId == existing().employeeId
-        && (!('uploadedAt' in existing()) || incoming().uploadedAt == existing().uploadedAt)
+        && (!('uploadedAt' in existing()) || !(existing().uploadedAt is string) || existing().uploadedAt == '' || incoming().uploadedAt == existing().uploadedAt)
         && (
           !isMonthPayrollLocked(existing().monthKey)
           || incoming().diff(existing()).affectedKeys().hasOnly(['authUid', 'employeeVisible', 'updatedAt'])

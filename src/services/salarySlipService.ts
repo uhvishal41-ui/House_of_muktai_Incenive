@@ -453,6 +453,30 @@ export async function publishSalarySlipsBatch(params: {
     }
   }
 
+  // Pre-check Payroll Locks for all affected months so Admins get a clear actionable message instead of raw PERMISSION_DENIED
+  try {
+    const lockSnap = await getDoc(doc(db, 'portal_settings', 'payroll_locks'));
+    if (lockSnap.exists()) {
+      const lockData = lockSnap.data() as { lockedMonths?: unknown };
+      const lockedSet = new Set(
+        Array.isArray(lockData.lockedMonths)
+          ? lockData.lockedMonths.map((m) => String(m || '').trim())
+          : [],
+      );
+      const blockedMonths = Array.from(affectedMonths).filter((mk) => lockedSet.has(mk));
+      if (blockedMonths.length > 0) {
+        throw new Error(
+          `Payroll-Locked: Month ${blockedMonths.join(', ')} is locked by the Main Owner. Unlock it in Pro Insights & Loans -> Payroll Governance before publishing.`,
+        );
+      }
+    }
+  } catch (lockErr) {
+    if (lockErr instanceof Error && lockErr.message.startsWith('Payroll-Locked:')) {
+      throw lockErr;
+    }
+    // Non-blocking if lock settings doc does not exist yet or read transiently fails
+  }
+
   try {
     const monthList = Array.from(affectedMonths);
     const monthSnaps = await Promise.all(
@@ -505,148 +529,77 @@ export async function publishSalarySlipsBatch(params: {
     ).trim();
     const employeeVisible = isSalarySlipMonthVisibleToEmployees(row.monthKey, params.visibilitySettings);
 
-    // Guarantee exact integer paise & exact sums required by Firestore Security Rules
-    const basicPaise = toSafeNonNegInt(row.basicPaise);
-    const dearnessAllowancePaise = toSafeNonNegInt(row.dearnessAllowancePaise);
-    const hraPaise = toSafeNonNegInt(row.hraPaise);
-    const attendanceAllowancePaise = toSafeNonNegInt(row.attendanceAllowancePaise);
-    const washingAllowancePaise = toSafeNonNegInt(row.washingAllowancePaise);
-    const conveyancePaise = toSafeNonNegInt(row.conveyancePaise);
-    const medicalAllowancePaise = toSafeNonNegInt(row.medicalAllowancePaise);
-    const leaveTravelAllowancePaise = toSafeNonNegInt(row.leaveTravelAllowancePaise);
-    const communicationExpensesPaise = toSafeNonNegInt(row.communicationExpensesPaise);
-    const healthClubAllowancePaise = toSafeNonNegInt(row.healthClubAllowancePaise);
-    const adhocAllowancePaise = toSafeNonNegInt(row.adhocAllowancePaise);
-    const travelingAllowancePaise = toSafeNonNegInt(row.travelingAllowancePaise);
-    const salesCommissionPaise = toSafeNonNegInt(row.salesCommissionPaise);
-    const specialAllowancePaise = toSafeNonNegInt(row.specialAllowancePaise);
-    const overtimePaise = toSafeNonNegInt(row.overtimePaise);
-    const incentivePaise = toSafeNonNegInt(row.incentivePaise);
-    const arrearsPaise = toSafeNonNegInt(row.arrearsPaise);
-    const otherEarningsPaise = toSafeNonNegInt(row.otherEarningsPaise);
-
-    const grossEarningsPaise =
-      basicPaise +
-      dearnessAllowancePaise +
-      hraPaise +
-      attendanceAllowancePaise +
-      washingAllowancePaise +
-      conveyancePaise +
-      medicalAllowancePaise +
-      leaveTravelAllowancePaise +
-      communicationExpensesPaise +
-      healthClubAllowancePaise +
-      adhocAllowancePaise +
-      travelingAllowancePaise +
-      salesCommissionPaise +
-      specialAllowancePaise +
-      overtimePaise +
-      incentivePaise +
-      arrearsPaise +
-      otherEarningsPaise;
-
-    const pfPaise = toSafeNonNegInt(row.pfPaise);
-    const esicPaise = toSafeNonNegInt(row.esicPaise);
-    const ptPaise = toSafeNonNegInt(row.ptPaise);
-    const lwfPaise = toSafeNonNegInt(row.lwfPaise);
-    const advanceRecoveryPaise = toSafeNonNegInt(row.advanceRecoveryPaise);
-    const tdsPaise = toSafeNonNegInt(row.tdsPaise);
-    const penaltyPaise = toSafeNonNegInt(row.penaltyPaise);
-    const insurancePaise = toSafeNonNegInt(row.insurancePaise);
-    const otherDeductionPaise = toSafeNonNegInt(row.otherDeductionPaise);
-
-    const totalDeductionsPaise =
-      pfPaise +
-      esicPaise +
-      ptPaise +
-      lwfPaise +
-      advanceRecoveryPaise +
-      tdsPaise +
-      penaltyPaise +
-      insurancePaise +
-      otherDeductionPaise;
-
-    const netPayablePaise = grossEarningsPaise - totalDeductionsPaise;
-
-    const cleanSaleId = (row.saleId || emp.saleId || '').trim().toUpperCase().slice(0, 40);
-    const cleanGender = (row.gender || emp.gender || '').trim().slice(0, 20);
-    const cleanCategory = (row.category || emp.category || '').trim().slice(0, 40);
-    const presentDays = toSafeAttendanceNumber(row.presentDays, 31);
-    const overtimeDays = toSafeAttendanceNumber(row.overtimeDays, 31);
-    const monthlySalaryRatePaise = toSafeNonNegInt(row.monthlySalaryRatePaise);
-    const monthlyGrossRatePaise = toSafeNonNegInt(row.monthlyGrossRatePaise);
-
-    const slipDoc: SalarySlip = {
-      slipId,
-      monthKey: row.monthKey.trim(),
-      employeeId: cleanEmployeeId,
-      ...(cleanSaleId ? { saleId: cleanSaleId } : {}),
-      authUid: String(emp.authUid || '').trim().slice(0, 128),
-      employeeName: (emp.fullName || row.employeeName || cleanEmployeeId).trim().slice(0, 120),
-      branchId: cleanBranchId,
-      branchName: (emp.branchName || row.branchName || cleanBranchId).trim().slice(0, 120),
-      departmentId: effectiveDeptId,
-      departmentName: effectiveDeptName.slice(0, 80),
-      designation: (row.designation || emp.designation || 'Employee').trim().slice(0, 80),
-      ...(cleanGender ? { gender: cleanGender } : {}),
-      ...(cleanCategory ? { category: cleanCategory } : {}),
-      dateOfJoining: (row.dateOfJoining || emp.dateOfJoining || '').trim().slice(0, 20),
-      panNumber: (row.panNumber || emp.panNumber || '').trim().slice(0, 20),
-      uanNumber: (row.uanNumber || emp.uanNumber || '').trim().slice(0, 24),
-      pfNumber: (row.pfNumber || emp.pfNumber || '').trim().slice(0, 32),
-      esicNumber: (row.esicNumber || emp.esicNumber || '').trim().slice(0, 32),
-      bankName: (row.bankName || emp.bankName || '').trim().slice(0, 80),
-      bankAccountMasked: (row.bankAccountMasked || emp.bankAccountMasked || '').trim().slice(0, 32),
-      bankIfsc: (row.bankIfsc || emp.bankIfsc || '').trim().slice(0, 20),
-      totalDays: toSafeAttendanceNumber(row.totalDays, 31),
-      ...(presentDays > 0 ? { presentDays } : {}),
-      paidDays: toSafeAttendanceNumber(row.paidDays, 31),
-      lopDays: toSafeAttendanceNumber(row.lopDays, 31),
-      weeklyOffDays: toSafeAttendanceNumber(row.weeklyOffDays, 31),
-      paidLeaveDays: toSafeAttendanceNumber(row.paidLeaveDays, 31),
-      ...(overtimeDays > 0 ? { overtimeDays } : {}),
-      overtimeHours: toSafeAttendanceNumber(row.overtimeHours, 500),
-      ...(monthlySalaryRatePaise > 0 ? { monthlySalaryRatePaise } : {}),
-      ...(monthlyGrossRatePaise > 0 ? { monthlyGrossRatePaise } : {}),
-      basicPaise,
-      dearnessAllowancePaise,
-      hraPaise,
-      attendanceAllowancePaise,
-      washingAllowancePaise,
-      conveyancePaise,
-      medicalAllowancePaise,
-      leaveTravelAllowancePaise,
-      communicationExpensesPaise,
-      healthClubAllowancePaise,
-      adhocAllowancePaise,
-      travelingAllowancePaise,
-      salesCommissionPaise,
-      specialAllowancePaise,
-      overtimePaise,
-      incentivePaise,
-      arrearsPaise,
-      otherEarningsPaise,
-      grossEarningsPaise,
-      pfPaise,
-      esicPaise,
-      ptPaise,
-      lwfPaise,
-      advanceRecoveryPaise,
-      tdsPaise,
-      penaltyPaise,
-      insurancePaise,
-      otherDeductionPaise,
-      totalDeductionsPaise,
-      netPayablePaise,
-      paymentMode: normalizeSalaryPaymentMode(row.paymentMode),
-      paymentReference: String(row.paymentReference || '').trim().slice(0, 120),
-      paymentDate: String(row.paymentDate || '').trim().slice(0, 30),
-      remarks: String(row.remarks || '').trim().slice(0, 240),
-      employeeVisible,
-      uploadedByEmail: actor.email,
-      uploadedAt: (existingSlip?.uploadedAt || now).slice(0, 40),
-      updatedAt: now,
-    };
+    const slipDoc: SalarySlip = buildSanitizedSalarySlipForRules(
+      {},
+      {
+        slipId,
+        monthKey: row.monthKey.trim(),
+        employeeId: cleanEmployeeId,
+        saleId: row.saleId || emp.saleId || '',
+        authUid: String(emp.authUid || '').trim(),
+        employeeName: (emp.fullName || row.employeeName || cleanEmployeeId).trim(),
+        branchId: cleanBranchId,
+        branchName: (emp.branchName || row.branchName || cleanBranchId).trim(),
+        departmentId: effectiveDeptId,
+        departmentName: effectiveDeptName,
+        designation: (row.designation || emp.designation || 'Employee').trim(),
+        gender: row.gender || emp.gender || '',
+        category: row.category || emp.category || '',
+        dateOfJoining: row.dateOfJoining || emp.dateOfJoining || '',
+        panNumber: row.panNumber || emp.panNumber || '',
+        uanNumber: row.uanNumber || emp.uanNumber || '',
+        pfNumber: row.pfNumber || emp.pfNumber || '',
+        esicNumber: row.esicNumber || emp.esicNumber || '',
+        bankName: row.bankName || emp.bankName || '',
+        bankAccountMasked: row.bankAccountMasked || emp.bankAccountMasked || '',
+        bankIfsc: row.bankIfsc || emp.bankIfsc || '',
+        totalDays: row.totalDays,
+        presentDays: row.presentDays,
+        paidDays: row.paidDays,
+        lopDays: row.lopDays,
+        weeklyOffDays: row.weeklyOffDays,
+        paidLeaveDays: row.paidLeaveDays,
+        overtimeDays: row.overtimeDays,
+        overtimeHours: row.overtimeHours,
+        monthlySalaryRatePaise: row.monthlySalaryRatePaise,
+        monthlyGrossRatePaise: row.monthlyGrossRatePaise,
+        basicPaise: row.basicPaise,
+        dearnessAllowancePaise: row.dearnessAllowancePaise,
+        hraPaise: row.hraPaise,
+        attendanceAllowancePaise: row.attendanceAllowancePaise,
+        washingAllowancePaise: row.washingAllowancePaise,
+        conveyancePaise: row.conveyancePaise,
+        medicalAllowancePaise: row.medicalAllowancePaise,
+        leaveTravelAllowancePaise: row.leaveTravelAllowancePaise,
+        communicationExpensesPaise: row.communicationExpensesPaise,
+        healthClubAllowancePaise: row.healthClubAllowancePaise,
+        adhocAllowancePaise: row.adhocAllowancePaise,
+        travelingAllowancePaise: row.travelingAllowancePaise,
+        salesCommissionPaise: row.salesCommissionPaise,
+        specialAllowancePaise: row.specialAllowancePaise,
+        overtimePaise: row.overtimePaise,
+        incentivePaise: row.incentivePaise,
+        arrearsPaise: row.arrearsPaise,
+        otherEarningsPaise: row.otherEarningsPaise,
+        pfPaise: row.pfPaise,
+        esicPaise: row.esicPaise,
+        ptPaise: row.ptPaise,
+        lwfPaise: row.lwfPaise,
+        advanceRecoveryPaise: row.advanceRecoveryPaise,
+        tdsPaise: row.tdsPaise,
+        penaltyPaise: row.penaltyPaise,
+        insurancePaise: row.insurancePaise,
+        otherDeductionPaise: row.otherDeductionPaise,
+        paymentMode: normalizeSalaryPaymentMode(row.paymentMode),
+        paymentReference: String(row.paymentReference || '').trim(),
+        paymentDate: String(row.paymentDate || '').trim(),
+        remarks: String(row.remarks || '').trim(),
+        employeeVisible,
+        uploadedByEmail: actor.email,
+        uploadedAt: (existingSlip?.uploadedAt || now).slice(0, 40),
+        updatedAt: now,
+      },
+    );
 
     const preflightErr = validateSalarySlipDocForRules(slipDoc);
     if (preflightErr) {
