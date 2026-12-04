@@ -699,17 +699,23 @@ export async function publishSalarySlipsBatch(params: {
       // and isolate any single offending slip with crystal-clear diagnostics.
       for (const op of chunk) {
         let payload = op.data;
+        let liveExists = false;
+        let liveMetaSummary = '';
         try {
           const liveSnap = await getDoc(op.ref);
-          if (liveSnap.exists()) {
+          liveExists = liveSnap.exists();
+          if (liveExists) {
             const liveData = liveSnap.data() as Partial<SalarySlip>;
             if (typeof liveData.uploadedAt === 'string' && liveData.uploadedAt.length > 0 && liveData.uploadedAt.length <= 40) {
               payload = { ...payload, uploadedAt: liveData.uploadedAt };
             }
+            liveMetaSummary = `, LiveDoc: exists(slipId=${String(liveData.slipId || '')}, empId=${String(liveData.employeeId || '')}, month=${String(liveData.monthKey || '')}, uploadedAtMatch=${liveData.uploadedAt === payload.uploadedAt})`;
+          } else {
+            liveMetaSummary = ', LiveDoc: new';
           }
           await setDoc(op.ref, payload);
         } catch (slipErr) {
-          const detail = `Salary slip write failed for ${payload.employeeName} (Emp ID: ${payload.employeeId}, Branch ID: ${payload.branchId}, Month: ${payload.monthKey}, Slip ID: ${payload.slipId}, Gross: ${payload.grossEarningsPaise}, Ded: ${payload.totalDeductionsPaise}, Net: ${payload.netPayablePaise}, Mode: "${payload.paymentMode || ''}").`;
+          const detail = `Salary slip write failed for ${payload.employeeName} (Emp ID: ${payload.employeeId}, Branch ID: ${payload.branchId}, Month: ${payload.monthKey}, Slip ID: ${payload.slipId}, Gross: ${payload.grossEarningsPaise}, Ded: ${payload.totalDeductionsPaise}, Net: ${payload.netPayablePaise}, Mode: "${payload.paymentMode || ''}"${liveMetaSummary}).`;
           console.error(detail, slipErr);
           handleFirestoreError(
             new Error(`${slipErr instanceof Error ? slipErr.message : String(slipErr)} — ${detail}`),
