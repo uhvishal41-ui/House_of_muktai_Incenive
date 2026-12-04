@@ -713,6 +713,9 @@ export async function publishSalarySlipsBatch(params: {
       if (row.esicNumber && row.esicNumber !== (emp.esicNumber || '')) {
         empPatch.esicNumber = row.esicNumber.slice(0, 32);
       }
+      if (row.phone && row.phone !== (emp.phone || '')) {
+        empPatch.phone = row.phone.slice(0, 24);
+      }
       if (row.bankName && row.bankName !== (emp.bankName || '')) {
         empPatch.bankName = row.bankName.slice(0, 80);
       }

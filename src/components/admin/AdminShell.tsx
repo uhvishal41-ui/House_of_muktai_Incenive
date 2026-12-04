@@ -74,6 +74,7 @@ import { BrandLogo, CompanyFooter } from '../common/BrandLogo';
 import { PageTransition, WorkspaceSkeleton } from '../common/MotionPrimitives';
 import { OfflineIndicator } from '../common/OfflineIndicator';
 import { PWAInstallButton } from '../common/PWAInstallButton';
+import { ToastStack, useToastQueue } from '../common/ToastStack';
 import { AdminChangePasswordModal } from './AdminChangePasswordModal';
 import { AdminGlobalSearch, type AdminNavTab } from './AdminGlobalSearch';
 import { AdminNotificationCenter } from './AdminNotificationCenter';
@@ -119,21 +120,24 @@ const ProExecutiveSuite = lazy(() =>
   import('./ProExecutiveSuite').then((m) => ({ default: m.ProExecutiveSuite })),
 );
 
+type NavGroupKey = 'Overview' | 'Operations' | 'Payroll & Finance' | 'Insights & Governance';
+
 const NAV_ITEMS: Array<{
   id: AdminNavTab;
   label: string;
+  group: NavGroupKey;
   icon: React.ComponentType<{ className?: string }>;
 }> = [
-  { id: 'overview', label: 'Dashboard', icon: LayoutDashboard },
-  { id: 'import', label: 'Excel Upload', icon: FileSpreadsheet },
-  { id: 'employees', label: 'Employee Master', icon: Users },
-  { id: 'branches', label: 'Branches', icon: Building2 },
-  { id: 'payouts', label: 'Payouts & Queries', icon: Wallet },
-  { id: 'salary', label: 'Salary Slips', icon: ReceiptIndianRupee },
-  { id: 'branch-reports', label: 'Branch Reports', icon: FolderDown },
-  { id: 'analytics', label: 'Analytics & Targets', icon: BarChart3 },
-  { id: 'pro-suite', label: 'Pro Insights & Loans', icon: Sparkles },
-  { id: 'history', label: 'Approvals & Reports', icon: History },
+  { id: 'overview', label: 'Dashboard', group: 'Overview', icon: LayoutDashboard },
+  { id: 'import', label: 'Excel Upload', group: 'Operations', icon: FileSpreadsheet },
+  { id: 'employees', label: 'Employee Master', group: 'Operations', icon: Users },
+  { id: 'branches', label: 'Branches', group: 'Operations', icon: Building2 },
+  { id: 'payouts', label: 'Payouts & Queries', group: 'Payroll & Finance', icon: Wallet },
+  { id: 'salary', label: 'Salary Slips', group: 'Payroll & Finance', icon: ReceiptIndianRupee },
+  { id: 'branch-reports', label: 'Branch Reports', group: 'Payroll & Finance', icon: FolderDown },
+  { id: 'analytics', label: 'Analytics & Targets', group: 'Insights & Governance', icon: BarChart3 },
+  { id: 'pro-suite', label: 'Pro Insights & Loans', group: 'Insights & Governance', icon: Sparkles },
+  { id: 'history', label: 'Approvals & Reports', group: 'Insights & Governance', icon: History },
 ];
 
 export function AdminShell() {
@@ -170,6 +174,7 @@ export function AdminShell() {
   const [voiceFilter, setVoiceFilter] = useState<VoiceFilterCommand | null>(null);
   const folderFallbackInputRef = useRef<HTMLInputElement | null>(null);
   const autoSyncedBranchesRef = useRef(false);
+  const { toasts, pushToast, dismissToast } = useToastQueue();
 
   const handleLinkLocalFolder = useCallback(async () => {
     setLinkingFolderBusy(true);
@@ -177,6 +182,10 @@ export function AdminShell() {
       const res = await requestLocalFolderAccess();
       if (res.status === 'LINKED') {
         setLinkedFolder(res.state);
+        pushToast('Local folder linked', {
+          description: `${res.state.folderName} (${res.state.files.length} Excel/CSV files ready)`,
+          tone: 'success',
+        });
       } else if (res.status === 'NEEDS_FALLBACK_INPUT') {
         // Fallback for browsers/iframes without showDirectoryPicker
         folderFallbackInputRef.current?.click();
@@ -184,15 +193,23 @@ export function AdminShell() {
     } finally {
       setLinkingFolderBusy(false);
     }
-  }, []);
+  }, [pushToast]);
 
-  const handleFallbackFolderSelected = useCallback((e: React.ChangeEvent<HTMLInputElement>) => {
-    const files = e.target.files;
-    if (files && files.length > 0) {
-      setLinkedFolder(buildLinkedFolderFromFileList(files));
-    }
-    e.target.value = '';
-  }, []);
+  const handleFallbackFolderSelected = useCallback(
+    (e: React.ChangeEvent<HTMLInputElement>) => {
+      const files = e.target.files;
+      if (files && files.length > 0) {
+        const linked = buildLinkedFolderFromFileList(files);
+        setLinkedFolder(linked);
+        pushToast('Local folder linked', {
+          description: `${linked.folderName} (${linked.files.length} Excel/CSV files ready)`,
+          tone: 'success',
+        });
+      }
+      e.target.value = '';
+    },
+    [pushToast],
+  );
 
   const applyVoiceFilter = useCallback((cmd: Omit<VoiceFilterCommand, 'version'>) => {
     setVoiceFilter({
@@ -218,6 +235,10 @@ export function AdminShell() {
     try {
       await navigator.clipboard.writeText(staffUrl);
       setCopiedStaffLink(true);
+      pushToast('Staff App link copied', {
+        description: COMPANY_BRAND.staffDomain,
+        tone: 'success',
+      });
       window.setTimeout(() => setCopiedStaffLink(false), 2600);
     } catch {
       try {
@@ -230,9 +251,17 @@ export function AdminShell() {
         document.execCommand('copy');
         document.body.removeChild(ta);
         setCopiedStaffLink(true);
+        pushToast('Staff App link copied', {
+          description: COMPANY_BRAND.staffDomain,
+          tone: 'success',
+        });
         window.setTimeout(() => setCopiedStaffLink(false), 2600);
       } catch {
         setCopiedStaffLink(false);
+        pushToast('Unable to copy link', {
+          description: 'Please copy the Staff App URL manually from your browser.',
+          tone: 'error',
+        });
       }
     }
   };
@@ -448,8 +477,16 @@ export function AdminShell() {
     .slice(0, 2)
     .toUpperCase();
 
+  const handleManualRefresh = useCallback(async () => {
+    await refreshAll();
+    pushToast('Workspace refreshed', {
+      description: 'Latest branches, employees, payroll, and incentive records synced.',
+      tone: 'info',
+    });
+  }, [refreshAll, pushToast]);
+
   return (
-    <div className="min-h-screen bg-[#F5F7FA] flex">
+    <div className="min-h-screen bg-[#F8FAFC] flex">
       {/* Desktop Executive Corporate Navy Sidebar (256px) */}
       <aside className="hidden lg:flex lg:flex-col lg:w-64 lg:fixed lg:inset-y-0 bg-[#0F1F3D] text-white border-r border-[#1E3A5F]/60 z-20">
         <div className="h-1 w-full bg-gradient-to-r from-[#B8923A] via-[#DFC27D] to-[#B8923A]" />
@@ -465,8 +502,8 @@ export function AdminShell() {
           </div>
         </div>
 
-        <nav className="flex-1 p-3 space-y-1 overflow-y-auto" aria-label="Admin Navigation">
-          {NAV_ITEMS.map((item) => {
+        <nav className="flex-1 px-3 py-3.5 space-y-1 overflow-y-auto" aria-label="Admin Navigation">
+          {NAV_ITEMS.map((item, idx) => {
             const Icon = item.icon;
             const active = safeActiveTab === item.id;
             const countBadge =
@@ -475,19 +512,30 @@ export function AdminShell() {
                 : item.id === 'history'
                   ? pendingApprovalCount
                   : 0;
-            const showDividerAfter = item.id === 'import' || item.id === 'salary';
+            const prevGroup = idx > 0 ? NAV_ITEMS[idx - 1].group : null;
+            const showGroupHeader = item.group !== prevGroup;
             return (
               <React.Fragment key={item.id}>
+                {showGroupHeader && (
+                  <p
+                    className={`px-3 text-[10px] font-semibold uppercase tracking-wider text-slate-400/90 ${
+                      idx === 0 ? 'pb-1' : 'pt-3.5 pb-1'
+                    }`}
+                  >
+                    {item.group}
+                  </p>
+                )}
                 <button
                   type="button"
                   onClick={() => setActiveTab(item.id)}
-                  className={`w-full h-10 px-3 rounded-xl text-sm font-medium inline-flex items-center justify-between gap-2 transition-all whitespace-nowrap cursor-pointer ${
+                  aria-current={active ? 'page' : undefined}
+                  className={`w-full h-9.5 px-3 rounded-lg text-[13px] font-medium inline-flex items-center justify-between gap-2 transition-all whitespace-nowrap cursor-pointer ${
                     active
-                      ? 'bg-white text-[#0F1F3D] font-semibold shadow-xs ring-1 ring-[#DFC27D]/60'
+                      ? 'bg-white text-[#0F1F3D] font-semibold shadow-xs'
                       : 'text-slate-300 hover:bg-white/10 hover:text-white'
                   }`}
                 >
-                  <span className="inline-flex items-center gap-3 min-w-0">
+                  <span className="inline-flex items-center gap-2.5 min-w-0">
                     <Icon
                       className={`w-4 h-4 shrink-0 ${
                         active ? 'text-[#B8923A]' : 'text-slate-400'
@@ -497,15 +545,16 @@ export function AdminShell() {
                   </span>
                   {countBadge > 0 && (
                     <span
-                      className={`text-[11px] font-mono font-bold ${
-                        active ? 'text-[#9A7625]' : 'text-[#DFC27D]'
+                      className={`min-w-5 h-5 px-1.5 rounded-md text-[11px] font-mono tabular-nums font-bold inline-flex items-center justify-center ${
+                        active
+                          ? 'bg-[#0F1F3D]/10 text-[#0F1F3D]'
+                          : 'bg-white/10 text-[#DFC27D]'
                       }`}
                     >
                       {countBadge}
                     </span>
                   )}
                 </button>
-                {showDividerAfter && <div className="my-1.5 border-t border-white/10" />}
               </React.Fragment>
             );
           })}
@@ -616,30 +665,43 @@ export function AdminShell() {
                 </button>
               </div>
               <nav className="flex-1 p-3.5 space-y-1 overflow-y-auto">
-                {NAV_ITEMS.map((item) => {
+                {NAV_ITEMS.map((item, idx) => {
                   const Icon = item.icon;
                   const active = safeActiveTab === item.id;
+                  const prevGroup = idx > 0 ? NAV_ITEMS[idx - 1].group : null;
+                  const showGroupHeader = item.group !== prevGroup;
                   return (
-                    <button
-                      key={item.id}
-                      type="button"
-                      onClick={() => {
-                        setActiveTab(item.id);
-                        setMobileMenuOpen(false);
-                      }}
-                      className={`w-full h-11 px-3 rounded-xl text-sm font-medium inline-flex items-center gap-3 cursor-pointer transition-colors ${
-                        active
-                          ? 'bg-white text-[#0F1F3D] font-semibold'
-                          : 'text-slate-200 hover:bg-white/10'
-                      }`}
-                    >
-                      <Icon
-                        className={`w-4 h-4 shrink-0 ${
-                          active ? 'text-[#B8923A]' : 'text-slate-400'
+                    <React.Fragment key={item.id}>
+                      {showGroupHeader && (
+                        <p
+                          className={`px-3 text-[10px] font-semibold uppercase tracking-wider text-slate-400/90 ${
+                            idx === 0 ? 'pb-1' : 'pt-3 pb-1'
+                          }`}
+                        >
+                          {item.group}
+                        </p>
+                      )}
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setActiveTab(item.id);
+                          setMobileMenuOpen(false);
+                        }}
+                        aria-current={active ? 'page' : undefined}
+                        className={`w-full h-11 px-3 rounded-lg text-sm font-medium inline-flex items-center gap-3 cursor-pointer transition-colors ${
+                          active
+                            ? 'bg-white text-[#0F1F3D] font-semibold'
+                            : 'text-slate-200 hover:bg-white/10'
                         }`}
-                      />
-                      <span>{item.label}</span>
-                    </button>
+                      >
+                        <Icon
+                          className={`w-4 h-4 shrink-0 ${
+                            active ? 'text-[#B8923A]' : 'text-slate-400'
+                          }`}
+                        />
+                        <span>{item.label}</span>
+                      </button>
+                    </React.Fragment>
                   );
                 })}
 
@@ -699,39 +761,40 @@ export function AdminShell() {
 
       {/* Main Content Viewport */}
       <div className="flex-1 lg:pl-64 flex flex-col min-w-0">
-        <header className="sticky top-0 z-10 h-16 bg-white/95 backdrop-blur-md border-b border-slate-200/90 px-3 sm:px-6 flex items-center justify-between gap-2 sm:gap-3">
-          <div className="flex items-center gap-2 sm:gap-3 min-w-0">
+        <header className="sticky top-0 z-10 h-16 bg-white/95 backdrop-blur-md border-b border-slate-200 px-4 sm:px-6 lg:px-8 flex items-center justify-between gap-3">
+          <div className="flex items-center gap-2.5 sm:gap-3 min-w-0">
             <button
               type="button"
               onClick={() => setMobileMenuOpen(true)}
-              className="lg:hidden p-2 -ml-1.5 text-slate-600 hover:text-[#0F1F3D] cursor-pointer shrink-0"
+              className="lg:hidden h-9 w-9 -ml-1.5 rounded-lg inline-flex items-center justify-center text-slate-600 hover:text-[#0F1F3D] hover:bg-slate-100 transition-colors cursor-pointer shrink-0"
               aria-label="Open navigation"
+              title="Open navigation menu"
             >
               <Menu className="w-5 h-5" />
             </button>
             <div className="flex items-center gap-2 text-sm min-w-0">
-              <span className="text-slate-400 hidden sm:inline whitespace-nowrap">
+              <span className="text-slate-400 font-medium hidden sm:inline whitespace-nowrap">
                 {isMainOwner ? 'Main Owner Panel' : 'Super Admin Panel'}
               </span>
               <span className="text-slate-300 hidden sm:inline">/</span>
-              <h1 className="font-semibold text-[#0F1F3D] truncate text-sm sm:text-base">
+              <h1 className="font-semibold text-[#0F1F3D] truncate text-sm sm:text-base tracking-tight">
                 {currentNavLabel}
               </h1>
             </div>
           </div>
 
-          <div className="flex items-center gap-1.5 sm:gap-2 shrink-0">
+          <div className="flex items-center gap-2 shrink-0">
             {/* Password Admin Quick Change Password Button */}
             {isPasswordAdmin && (
               <button
                 type="button"
                 onClick={() => setChangePasswordOpen(true)}
-                className="h-8 px-2 sm:px-3 rounded-lg bg-[#FDF8EC] hover:bg-[#FAF0D7] border border-[#B8923A]/40 text-xs font-semibold text-[#0F1F3D] inline-flex items-center gap-1.5 cursor-pointer transition-colors"
+                className="h-9 px-2.5 sm:px-3 rounded-lg bg-white hover:bg-slate-50 border border-slate-200 hover:border-slate-300 text-xs font-semibold text-slate-700 hover:text-[#0F1F3D] inline-flex items-center gap-1.5 whitespace-nowrap shrink-0 cursor-pointer transition-colors"
                 title="Change your Admin login password anytime"
                 aria-label="Change Admin Password"
               >
-                <KeyRound className="w-3.5 h-3.5 text-[#9A7625]" />
-                <span className="hidden md:inline">Change Password</span>
+                <KeyRound className="w-3.5 h-3.5 text-[#9A7625] shrink-0" />
+                <span className="hidden xl:inline">Change Password</span>
               </button>
             )}
 
@@ -756,23 +819,23 @@ export function AdminShell() {
                   ? `Folder Linked: "${linkedFolder.folderName}" (${linkedFolder.files.length} Excel/CSV files ready for Marathi Voice Upload). Click to change folder.`
                   : 'Link Desktop or local folder once per session for instant Marathi Voice Excel Uploads'
               }
-              className={`h-8 px-2 sm:px-3 rounded-lg border text-xs font-semibold inline-flex items-center gap-1.5 whitespace-nowrap shrink-0 cursor-pointer transition-colors disabled:opacity-60 ${
+              className={`h-9 px-2.5 sm:px-3 rounded-lg border text-xs font-semibold inline-flex items-center gap-1.5 whitespace-nowrap shrink-0 cursor-pointer transition-colors disabled:opacity-60 ${
                 linkedFolder.linked
-                  ? 'bg-emerald-50 hover:bg-emerald-100 border-emerald-300 text-emerald-800'
-                  : 'bg-[#FDF8EC] hover:bg-[#FAF0D7] border-[#B8923A]/45 text-[#0F1F3D]'
+                  ? 'bg-emerald-50 hover:bg-emerald-100 border-emerald-200 text-emerald-800'
+                  : 'bg-white hover:bg-slate-50 border-slate-200 hover:border-slate-300 text-slate-700 hover:text-[#0F1F3D]'
               }`}
             >
               {linkedFolder.linked ? (
                 <>
                   <FolderCheck className="w-3.5 h-3.5 text-emerald-700 shrink-0" />
                   <span className="hidden md:inline">Folder Linked</span>
-                  <span className="px-1 py-0.2 rounded bg-emerald-200/70 text-[10px] font-mono text-emerald-900">
+                  <span className="px-1.5 py-0.5 rounded bg-emerald-200/70 text-[10px] font-mono tabular-nums text-emerald-900">
                     {linkedFolder.files.length}
                   </span>
                 </>
               ) : (
                 <>
-                  <FolderOpen className="w-3.5 h-3.5 text-[#9A7625] shrink-0" />
+                  <FolderOpen className="w-3.5 h-3.5 text-slate-500 shrink-0" />
                   <span className="hidden md:inline">Link Local Folder</span>
                 </>
               )}
@@ -782,11 +845,11 @@ export function AdminShell() {
             <button
               type="button"
               onClick={() => setSearchOpen(true)}
-              className="h-8 px-2 sm:px-3 rounded-lg bg-[#F5F7FA] hover:bg-slate-100 border border-slate-200/90 text-xs text-slate-600 inline-flex items-center gap-2 cursor-pointer transition-colors"
-              title="Global Search (Ctrl+K)"
+              className="h-9 px-2.5 sm:px-3 rounded-lg bg-[#F8FAFC] hover:bg-slate-100 border border-slate-200 text-xs font-medium text-slate-600 hover:text-[#0F1F3D] inline-flex items-center gap-2 whitespace-nowrap shrink-0 cursor-pointer transition-colors"
+              title="Search employees, branches, and salary slips (Ctrl+K)"
               aria-label="Global Search"
             >
-              <Search className="w-3.5 h-3.5 text-[#1E3A5F]" />
+              <Search className="w-3.5 h-3.5 text-slate-500 shrink-0" />
               <span className="hidden md:inline">Search...</span>
               <kbd className="hidden lg:inline px-1.5 py-0.5 text-[10px] font-mono bg-white border border-slate-200 rounded text-slate-400">
                 Ctrl K
@@ -801,22 +864,26 @@ export function AdminShell() {
             />
 
             {/* Staff App Link + Install + Refresh */}
-            <div className="inline-flex items-center gap-1 p-1 rounded-xl bg-slate-100/90 border border-slate-200/80 shrink-0">
+            <div className="inline-flex items-center gap-1.5 shrink-0">
               <button
                 type="button"
                 onClick={handleCopyStaffAppLink}
                 title={`Copy Employee Mobile App link (${COMPANY_BRAND.staffDomain})`}
                 aria-label="Copy Staff App Link"
-                className="h-8 px-2 sm:px-3 rounded-lg bg-white hover:bg-slate-50 border border-slate-200/80 text-xs font-semibold text-[#0F1F3D] inline-flex items-center gap-1.5 whitespace-nowrap shrink-0 cursor-pointer transition-colors"
+                className={`h-9 px-2.5 sm:px-3 rounded-lg border text-xs font-semibold inline-flex items-center gap-1.5 whitespace-nowrap shrink-0 cursor-pointer transition-colors ${
+                  copiedStaffLink
+                    ? 'bg-emerald-50 border-emerald-200 text-emerald-800'
+                    : 'bg-white hover:bg-slate-50 border-slate-200 hover:border-slate-300 text-slate-700 hover:text-[#0F1F3D]'
+                }`}
               >
                 {copiedStaffLink ? (
                   <>
-                    <Check className="w-3.5 h-3.5 text-emerald-700" />
-                    <span className="hidden sm:inline text-emerald-800">Copied</span>
+                    <Check className="w-3.5 h-3.5 text-emerald-700 shrink-0" />
+                    <span className="hidden sm:inline">Copied</span>
                   </>
                 ) : (
                   <>
-                    <Smartphone className="w-3.5 h-3.5 text-[#B8923A]" />
+                    <Smartphone className="w-3.5 h-3.5 text-[#B8923A] shrink-0" />
                     <span className="hidden sm:inline">Staff App Link</span>
                   </>
                 )}
@@ -824,19 +891,20 @@ export function AdminShell() {
               <PWAInstallButton />
               <button
                 type="button"
-                onClick={refreshAll}
+                onClick={() => void handleManualRefresh()}
                 disabled={loadingData}
+                title="Refresh all dashboard data"
                 aria-label="Refresh workspace data"
-                className="h-8 px-2 sm:px-3 rounded-lg bg-white hover:bg-slate-50 border border-slate-200/80 text-xs font-medium text-slate-700 inline-flex items-center gap-1.5 whitespace-nowrap shrink-0 cursor-pointer disabled:opacity-60 transition-colors"
+                className="h-9 px-2.5 sm:px-3 rounded-lg bg-white hover:bg-slate-50 border border-slate-200 hover:border-slate-300 text-xs font-semibold text-slate-700 hover:text-[#0F1F3D] inline-flex items-center gap-1.5 whitespace-nowrap shrink-0 cursor-pointer disabled:opacity-60 transition-colors"
               >
-                <RefreshCw className={`w-3.5 h-3.5 ${loadingData ? 'animate-spin' : ''}`} />
+                <RefreshCw className={`w-3.5 h-3.5 shrink-0 ${loadingData ? 'animate-spin' : ''}`} />
                 <span className="hidden md:inline">Refresh</span>
               </button>
             </div>
           </div>
         </header>
 
-        <main className="flex-1 p-4 sm:p-6 max-w-7xl w-full mx-auto">
+        <main className="flex-1 px-4 py-5 sm:px-6 sm:py-7 lg:px-8 max-w-[1400px] w-full mx-auto">
           {isPasswordAdmin && adminAccount?.mustChangePassword && (
             <div className="mb-4 px-4 py-3 rounded-xl bg-[#FDF8EC] border border-[#B8923A]/45 text-[#0F1F3D] text-xs flex flex-col sm:flex-row sm:items-center sm:justify-between gap-2.5">
               <div className="flex items-center gap-2.5">
@@ -1100,6 +1168,7 @@ export function AdminShell() {
           onPendingConfirmation: () => {},
         }}
       />
+      <ToastStack toasts={toasts} onDismiss={dismissToast} withSidebarOffset />
       <OfflineIndicator />
     </div>
   );

@@ -1307,7 +1307,7 @@ export function EmployeeMaster({
   return (
     <div className="space-y-4">
       {/* Compact Employee Master Controls & Action Bar */}
-      <div className="bg-white border border-slate-200 rounded-xl p-3.5 space-y-3">
+      <div className="bg-white border border-slate-200 rounded-xl shadow-2xs p-4 sm:p-5 space-y-3.5">
         <div className="flex flex-col xl:flex-row xl:items-center justify-between gap-3">
           <div className="flex flex-wrap items-center gap-x-3 gap-y-1 text-xs text-slate-600 min-w-0 tabular-nums">
             <span className="font-semibold text-[#0F1F3D]">
@@ -1325,7 +1325,7 @@ export function EmployeeMaster({
             <span className="hidden sm:inline-flex items-center gap-1.5 text-slate-500">
               <ShieldCheck className="w-3.5 h-3.5 text-[#0F1F3D]" />
               Default Password:{' '}
-              <code className="px-1.5 py-0.5 rounded bg-[#0F1F3D]/[0.07] text-[#0F1F3D] font-mono font-semibold">
+              <code className="px-1.5 py-0.5 rounded bg-slate-100 border border-slate-200/80 text-[#0F1F3D] font-mono font-semibold">
                 {DEFAULT_EMPLOYEE_PASSWORD}
               </code>
             </span>
@@ -1352,15 +1352,16 @@ export function EmployeeMaster({
             {/* Direct Prominent Import Master Button */}
             <button
               type="button"
+              title="Bulk import or update employee records from Excel or CSV"
               onClick={() => {
                 setShowBulkMaster((prev) => !prev);
                 setShowBulkDept(false);
                 setShowBulkDob(false);
               }}
-              className={`h-9 px-3 rounded-lg border text-xs font-semibold inline-flex items-center gap-1.5 whitespace-nowrap shrink-0 cursor-pointer transition-colors ${
+              className={`h-9 px-3.5 rounded-lg border text-xs font-semibold inline-flex items-center gap-1.5 whitespace-nowrap shrink-0 cursor-pointer transition-colors ${
                 showBulkMaster
                   ? 'border-[#0F1F3D] bg-[#0F1F3D] text-white'
-                  : 'border-[#B8923A]/60 bg-[#FDF8EC] hover:bg-[#B8923A]/20 text-[#0F1F3D]'
+                  : 'border-slate-200 hover:border-slate-300 bg-white hover:bg-slate-50 text-slate-700 hover:text-[#0F1F3D]'
               }`}
             >
               <Upload
@@ -1376,9 +1377,10 @@ export function EmployeeMaster({
                 disabled={employees.length === 0 || exportingExcel}
                 onClick={() => setExportMenuOpen((prev) => !prev)}
                 aria-expanded={exportMenuOpen}
-                className="h-9 px-3 rounded-lg border border-slate-300 bg-white hover:bg-slate-50 text-[#0F1F3D] text-xs font-semibold inline-flex items-center gap-1.5 whitespace-nowrap shrink-0 cursor-pointer disabled:opacity-50 transition-colors"
+                title="Export employee directory as Excel, CSV, or Credentials PDF"
+                className="h-9 px-3.5 rounded-lg border border-slate-200 hover:border-slate-300 bg-white hover:bg-slate-50 text-slate-700 hover:text-[#0F1F3D] text-xs font-semibold inline-flex items-center gap-1.5 whitespace-nowrap shrink-0 cursor-pointer disabled:opacity-50 transition-colors"
               >
-                <Download className="w-3.5 h-3.5 text-[#0F1F3D]" />
+                <Download className="w-3.5 h-3.5 text-slate-500" />
                 <span>{exportingExcel ? 'Exporting...' : 'Export Master'}</span>
                 <ChevronDown className="w-3.5 h-3.5 opacity-70" />
               </button>
@@ -2955,10 +2957,10 @@ export function EmployeeMaster({
         </form>
       )}
 
-      <div className="bg-white border border-slate-200 rounded-xl overflow-hidden">
+      <div className="bg-white border border-slate-200 rounded-xl shadow-2xs overflow-hidden">
         {filtered.length === 0 ? (
           <div className="p-12 text-center">
-            <p className="text-sm font-medium text-slate-800 mb-1">No employees match your filter</p>
+            <p className="text-sm font-semibold text-slate-800 mb-1">No employees match your filter</p>
             <p className="text-xs text-slate-500">
               Create employee accounts or register new candidates during ERP Excel import.
             </p>
@@ -2967,13 +2969,18 @@ export function EmployeeMaster({
           <div className="overflow-x-auto">
             <table className="w-full text-left border-collapse">
               <thead>
-                <tr className="border-b border-slate-200 bg-slate-50/70 text-xs font-semibold text-slate-600">
-                  <th className="py-2.5 px-4 whitespace-nowrap">Employee</th>
-                  <th className="py-2.5 px-4 whitespace-nowrap">Branch &amp; Dept</th>
-                  <th className="py-2.5 px-4 whitespace-nowrap">Mobile</th>
+                <tr className="border-b border-slate-200 bg-[#F8FAFC] text-[11px] font-semibold uppercase tracking-wider text-slate-500">
+                  <th className="py-3 px-4 whitespace-nowrap sticky top-0 bg-[#F8FAFC]">Employee</th>
+                  <th className="py-3 px-4 whitespace-nowrap sticky top-0 bg-[#F8FAFC]">Branch &amp; Dept</th>
+                  <th className="py-3 px-4 whitespace-nowrap sticky top-0 bg-[#F8FAFC]">Mobile</th>
                   {BUILTIN_EXTRA_TABLE_COLUMNS.filter((c) => visibleExtraColumns.includes(c.id)).map(
                     (col) => (
-                      <th key={col.id} className="py-2.5 px-4 whitespace-nowrap text-[#0F1F3D]">
+                      <th
+                        key={col.id}
+                        className={`py-3 px-4 whitespace-nowrap sticky top-0 bg-[#F8FAFC] text-[#0F1F3D] ${
+                          col.id === 'monthlyGrossSalaryPaise' ? 'text-right' : ''
+                        }`}
+                      >
                         {col.label}
                       </th>
                     ),
@@ -2983,14 +2990,14 @@ export function EmployeeMaster({
                     .map((cName) => (
                       <th
                         key={`custom:${cName}`}
-                        className="py-2.5 px-4 whitespace-nowrap text-[#8A671F] bg-[#FDF8EC]/40"
+                        className="py-3 px-4 whitespace-nowrap sticky top-0 text-[#8A671F] bg-[#FDF8EC]"
                       >
                         {cName}
                       </th>
                     ))}
-                  <th className="py-2.5 px-4 whitespace-nowrap">Login</th>
-                  <th className="py-2.5 px-4 whitespace-nowrap">Status</th>
-                  <th className="py-2.5 px-4 text-right whitespace-nowrap">Actions</th>
+                  <th className="py-3 px-4 whitespace-nowrap sticky top-0 bg-[#F8FAFC]">Login</th>
+                  <th className="py-3 px-4 whitespace-nowrap sticky top-0 bg-[#F8FAFC]">Status</th>
+                  <th className="py-3 px-4 text-right whitespace-nowrap sticky top-0 bg-[#F8FAFC]">Actions</th>
                 </tr>
               </thead>
               <tbody className="divide-y divide-slate-100 text-sm">
@@ -3073,7 +3080,9 @@ export function EmployeeMaster({
                         return (
                           <td
                             key={col.id}
-                            className="py-2.5 px-4 text-xs text-slate-700 whitespace-nowrap font-mono tabular-nums"
+                            className={`py-3 px-4 text-xs text-slate-700 whitespace-nowrap font-mono tabular-nums ${
+                              col.id === 'monthlyGrossSalaryPaise' ? 'text-right font-semibold text-[#0F1F3D]' : ''
+                            }`}
                           >
                             {displayVal}
                           </td>

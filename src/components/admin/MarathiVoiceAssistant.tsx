@@ -260,8 +260,31 @@ export function MarathiVoiceAssistant({ activeTab, actorLabel, env }: Props) {
     const caps = await fetchVoiceCapabilitiesStatus();
     if (caps) {
       setVoiceCaps(caps);
-      if (caps.sarvamConfigured || caps.elevenLabsConfigured) {
+      if (caps.miniMaxConfigured || caps.sarvamConfigured || caps.elevenLabsConfigured) {
         setTtsUnavailable(null);
+      }
+      // Auto-select MiniMax when configured if the currently saved provider is not configured
+      const cur = selectedProviderRef.current;
+      const curReady =
+        cur === 'minimax'
+          ? caps.miniMaxConfigured
+          : cur === 'sarvam'
+            ? caps.sarvamConfigured
+            : caps.elevenLabsConfigured;
+      if (!curReady) {
+        if (caps.miniMaxConfigured) {
+          setSelectedProvider('minimax');
+          selectedProviderRef.current = 'minimax';
+          saveTtsProvider('minimax');
+        } else if (caps.sarvamConfigured) {
+          setSelectedProvider('sarvam');
+          selectedProviderRef.current = 'sarvam';
+          saveTtsProvider('sarvam');
+        } else if (caps.elevenLabsConfigured) {
+          setSelectedProvider('elevenlabs');
+          selectedProviderRef.current = 'elevenlabs';
+          saveTtsProvider('elevenlabs');
+        }
       }
     }
   }, []);
@@ -322,7 +345,7 @@ export function MarathiVoiceAssistant({ activeTab, actorLabel, env }: Props) {
             }
           },
         });
-        if (result === 'sarvam' || result === 'elevenlabs') {
+        if (result === 'minimax' || result === 'sarvam' || result === 'elevenlabs') {
           setTtsBadge(result);
         }
       } catch {
@@ -341,9 +364,11 @@ export function MarathiVoiceAssistant({ activeTab, actorLabel, env }: Props) {
     setErrorNote('');
     const needsLiveRecoveryCheck = Boolean(
       ttsUnavailable ||
-        (selectedProvider === 'sarvam'
-          ? !voiceCaps?.sarvamConfigured
-          : !voiceCaps?.elevenLabsConfigured),
+        (selectedProvider === 'minimax'
+          ? !voiceCaps?.miniMaxConfigured
+          : selectedProvider === 'sarvam'
+            ? !voiceCaps?.sarvamConfigured
+            : !voiceCaps?.elevenLabsConfigured),
     );
     try {
       await speakReply(
@@ -1171,7 +1196,11 @@ export function MarathiVoiceAssistant({ activeTab, actorLabel, env }: Props) {
                         ? 'मल्टी-स्टेप कृती सुरू आहे...'
                         : phase === 'speaking'
                           ? `बोलत आहे · ${
-                              ttsBadge === 'elevenlabs' ? 'ElevenLabs' : 'Sarvam AI (मृणाल)'
+                              ttsBadge === 'minimax'
+                                ? 'MiniMax'
+                                : ttsBadge === 'elevenlabs'
+                                  ? 'ElevenLabs'
+                                  : 'Sarvam AI (मृणाल)'
                             }${ttsFallbackUsed ? ' · ऑटो-बॅकअप' : ''}`
                           : wakeWordEnabled
                             ? 'हँड्स-फ्री चालू · “हे मुक्ताई...” म्हणून बोला'
@@ -1249,20 +1278,60 @@ export function MarathiVoiceAssistant({ activeTab, actorLabel, env }: Props) {
                   </button>
                 </div>
 
-                <div className="grid grid-cols-2 gap-1.5" role="radiogroup" aria-label="Voice TTS Engine">
+                <div className="grid grid-cols-3 gap-1.5" role="radiogroup" aria-label="Voice TTS Engine">
+                  <button
+                    type="button"
+                    role="radio"
+                    aria-checked={selectedProvider === 'minimax'}
+                    onClick={() => handleSelectProvider('minimax')}
+                    className={`px-2 py-1.5 rounded-lg border text-left transition-all cursor-pointer ${
+                      selectedProvider === 'minimax'
+                        ? 'bg-[#0F1F3D] text-white border-[#0F1F3D] shadow-sm'
+                        : 'bg-white text-[#0F1F3D] border-slate-200 hover:border-[#B8923A]/60'
+                    }`}
+                    title="MiniMax Custom Voice (t2a_v2)"
+                  >
+                    <div className="flex items-center justify-between gap-1">
+                      <span className="text-[10.5px] font-bold truncate">MiniMax</span>
+                      <span
+                        className={`w-1.5 h-1.5 rounded-full shrink-0 ${
+                          voiceCaps
+                            ? voiceCaps.miniMaxConfigured
+                              ? 'bg-emerald-400'
+                              : 'bg-amber-400'
+                            : 'bg-slate-300'
+                        }`}
+                      />
+                    </div>
+                    <p
+                      className={`text-[9px] truncate mt-0.5 ${
+                        selectedProvider === 'minimax' ? 'text-slate-300' : 'text-slate-500'
+                      }`}
+                    >
+                      {voiceCaps?.miniMaxConfigured
+                        ? `तयार · …${voiceCaps.miniMaxVoiceId.slice(-4)}`
+                        : voiceCaps?.miniMaxStatus === 'missing_voice_id'
+                          ? 'VOICE_ID सेट करा'
+                          : voiceCaps?.miniMaxStatus === 'quota_cooldown'
+                            ? 'कोटा मर्यादा'
+                            : 'MINIMAX_API_KEY'}
+                    </p>
+                  </button>
+
                   <button
                     type="button"
                     role="radio"
                     aria-checked={selectedProvider === 'sarvam'}
                     onClick={() => handleSelectProvider('sarvam')}
-                    className={`px-2.5 py-1.5 rounded-lg border text-left transition-all cursor-pointer ${
+                    className={`px-2 py-1.5 rounded-lg border text-left transition-all cursor-pointer ${
                       selectedProvider === 'sarvam'
                         ? 'bg-[#0F1F3D] text-white border-[#0F1F3D] shadow-sm'
                         : 'bg-white text-[#0F1F3D] border-slate-200 hover:border-[#B8923A]/60'
                     }`}
+                    title="Sarvam AI (मृणाल · bulbul:v3)"
                   >
                     <div className="flex items-center justify-between gap-1">
-                      <span className="text-[11px] font-bold truncate">Sarvam AI (मृणाल)</span>
+                      <span className="text-[10.5px] font-bold truncate">Sarvam AI (मृणाल)</span>
                       <span
                         className={`w-1.5 h-1.5 rounded-full shrink-0 ${
                           voiceCaps
@@ -1274,17 +1343,17 @@ export function MarathiVoiceAssistant({ activeTab, actorLabel, env }: Props) {
                       />
                     </div>
                     <p
-                      className={`text-[9.5px] truncate mt-0.5 ${
+                      className={`text-[9px] truncate mt-0.5 ${
                         selectedProvider === 'sarvam' ? 'text-slate-300' : 'text-slate-500'
                       }`}
                     >
                       {voiceCaps?.sarvamConfigured
-                        ? 'तयार · bulbul:v3 (मराठी)'
+                        ? 'तयार · bulbul:v3'
                         : voiceCaps?.sarvamStatus === 'missing_key'
-                          ? 'SARVAM_API_KEY सेट करा'
+                          ? 'SARVAM_API_KEY'
                           : voiceCaps?.sarvamStatus === 'quota_cooldown'
-                            ? 'कोटा मर्यादा · बॅकअप चालू'
-                            : 'डिफॉल्ट मराठी आवाज'}
+                            ? 'कोटा मर्यादा'
+                            : 'मराठी आवाज'}
                     </p>
                   </button>
 
@@ -1293,14 +1362,15 @@ export function MarathiVoiceAssistant({ activeTab, actorLabel, env }: Props) {
                     role="radio"
                     aria-checked={selectedProvider === 'elevenlabs'}
                     onClick={() => handleSelectProvider('elevenlabs')}
-                    className={`px-2.5 py-1.5 rounded-lg border text-left transition-all cursor-pointer ${
+                    className={`px-2 py-1.5 rounded-lg border text-left transition-all cursor-pointer ${
                       selectedProvider === 'elevenlabs'
                         ? 'bg-[#0F1F3D] text-white border-[#0F1F3D] shadow-sm'
                         : 'bg-white text-[#0F1F3D] border-slate-200 hover:border-[#B8923A]/60'
                     }`}
+                    title="ElevenLabs Voice"
                   >
                     <div className="flex items-center justify-between gap-1">
-                      <span className="text-[11px] font-bold truncate">ElevenLabs</span>
+                      <span className="text-[10.5px] font-bold truncate">ElevenLabs</span>
                       <span
                         className={`w-1.5 h-1.5 rounded-full shrink-0 ${
                           voiceCaps
@@ -1312,19 +1382,19 @@ export function MarathiVoiceAssistant({ activeTab, actorLabel, env }: Props) {
                       />
                     </div>
                     <p
-                      className={`text-[9.5px] truncate mt-0.5 ${
+                      className={`text-[9px] truncate mt-0.5 ${
                         selectedProvider === 'elevenlabs' ? 'text-slate-300' : 'text-slate-500'
                       }`}
                     >
                       {voiceCaps?.elevenLabsConfigured
-                        ? `तयार · ID …${voiceCaps.elevenLabsVoiceId.slice(-4)}`
+                        ? `तयार · …${voiceCaps.elevenLabsVoiceId.slice(-4)}`
                         : voiceCaps?.elevenLabsStatus === 'voice_paid_plan_required'
-                          ? 'Paid Plan आवश्यक · बॅकअप चालू'
+                          ? 'Paid Plan आवश्यक'
                           : voiceCaps?.elevenLabsStatus === 'quota_cooldown'
-                            ? 'कोटा संपला · बॅकअप चालू'
+                            ? 'कोटा संपला'
                             : voiceCaps?.elevenLabsStatus === 'free_tier_ip_blocked'
-                              ? 'IP ब्लॉक · बॅकअप चालू'
-                              : 'निवडलेला Voice ID'}
+                              ? 'IP ब्लॉक'
+                              : 'Voice ID'}
                     </p>
                   </button>
                 </div>
@@ -1334,7 +1404,11 @@ export function MarathiVoiceAssistant({ activeTab, actorLabel, env }: Props) {
                     <span className="truncate">
                       स्वयंचलित बॅकअप:{' '}
                       <strong>
-                        {ttsBadge === 'sarvam' ? 'Sarvam AI (मृणाल)' : 'ElevenLabs'}
+                        {ttsBadge === 'minimax'
+                          ? 'MiniMax'
+                          : ttsBadge === 'sarvam'
+                            ? 'Sarvam AI (मृणाल)'
+                            : 'ElevenLabs'}
                       </strong>{' '}
                       मधून आवाज प्ले केला.
                     </span>
@@ -1342,7 +1416,7 @@ export function MarathiVoiceAssistant({ activeTab, actorLabel, env }: Props) {
                 )}
               </div>
 
-              {/* Clean Marathi Error Toast/Banner when BOTH Sarvam AI and ElevenLabs fail (zero robotic fallback) */}
+              {/* Clean Marathi Error Toast/Banner when all voice engines fail (zero robotic fallback) */}
               {ttsUnavailable && (
                 <div
                   role="alert"
@@ -1352,7 +1426,7 @@ export function MarathiVoiceAssistant({ activeTab, actorLabel, env }: Props) {
                     <AlertTriangle className="w-4 h-4 shrink-0 mt-0.5 text-rose-600" />
                     <div className="min-w-0 space-y-0.5">
                       <p className="font-bold leading-snug">
-                        सध्या दोन्ही व्हॉइस इंजिन उपलब्ध नाहीत
+                        सध्या व्हॉइस इंजिन उपलब्ध नाही
                       </p>
                       <p className="text-[11px] leading-relaxed opacity-90">
                         {ttsUnavailable.errorMessage}

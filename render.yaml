@@ -27,5 +27,11 @@ services:
         sync: false
       - key: SARVAM_MODEL_ID
         value: bulbul:v3
-
-
+      - key: MINIMAX_API_KEY
+        sync: false
+      - key: MINIMAX_VOICE_ID
+        sync: false
+      - key: MINIMAX_MODEL_ID
+        value: speech-2.8-turbo
+      - key: MINIMAX_GROUP_ID
+        sync: false

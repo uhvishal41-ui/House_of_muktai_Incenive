@@ -47,7 +47,7 @@ import {
 } from '../../lib/proAnalyticsEngine';
 import {
   applyEmployeeIdOverrideToRawRows,
-  buildSalarySlipCsvTemplate,
+  buildOfficial48ColPayrollTemplate,
   detectSalaryHeaderRowIndex,
   extractRawSalaryRowsFromCsv,
   findSuggestedMasterEmployeesForSalaryRow,
@@ -134,6 +134,7 @@ export function SalarySlipsManager({
   } | null>(null);
   const [publishing, setPublishing] = useState(false);
   const [bulkAddingMissing, setBulkAddingMissing] = useState(false);
+  const [loadingPresetSheet, setLoadingPresetSheet] = useState(false);
   const [exportingType, setExportingType] = useState<string | null>(null);
   const [feedback, setFeedback] = useState<{ type: 'ok' | 'err'; text: string } | null>(null);
 
@@ -304,7 +305,7 @@ export function SalarySlipsManager({
     for (const [k, v] of Object.entries(uploadLoanEmiMap)) {
       advanceRecoveryPaiseByEmp[k] = v.totalDueEmiPaise;
     }
-    const csv = buildSalarySlipCsvTemplate(effectiveEmployees, uploadMonth, {
+    const csv = buildOfficial48ColPayrollTemplate(effectiveEmployees, uploadMonth, {
       incentivePaiseByEmp,
       advanceRecoveryPaiseByEmp,
     });
@@ -312,9 +313,40 @@ export function SalarySlipsManager({
     const url = URL.createObjectURL(blob);
     const a = document.createElement('a');
     a.href = url;
-    a.download = `house-of-muktai-salary-template-${uploadMonth}.csv`;
+    a.download = `house-of-muktai-48col-salary-template-${uploadMonth}.csv`;
     a.click();
     URL.revokeObjectURL(url);
+  };
+
+  const handleLoadNov2026Sheet = async () => {
+    setLoadingPresetSheet(true);
+    setFeedback(null);
+    setActiveMissingAction(null);
+    try {
+      const res = await fetch('/assets/aistudio/WORKING_NOV_2026_b2312d33.csv');
+      if (!res.ok) {
+        throw new Error('Could not load the Nov 2026 salary sheet asset.');
+      }
+      const text = await res.text();
+      const rawRows = extractRawSalaryRowsFromCsv(text);
+      const targetMonth = '2026-11';
+      setUploadMonth(targetMonth);
+      setFileName('WORKING_NOV_2026.csv');
+      setUploadedRawRows(rawRows);
+      const summary = parseSalarySheetRows(rawRows, effectiveEmployees, targetMonth);
+      setParseSummary(summary);
+      setFeedback({
+        type: 'ok',
+        text: `Loaded Nov 2026 Payroll Register (48-column format): ${summary.validRows.length} valid slip(s), ${summary.errorRows.length} missing/error row(s), ${summary.duplicateRows.length} duplicate row(s). Review below and click Publish to save into Firestore.`,
+      });
+    } catch (err) {
+      setFeedback({
+        type: 'err',
+        text: err instanceof Error ? err.message : 'Unable to load Nov 2026 salary sheet.',
+      });
+    } finally {
+      setLoadingPresetSheet(false);
+    }
   };
 
   const handleOneClickSync = (mode: 'INCENTIVES' | 'LOANS') => {
@@ -608,6 +640,7 @@ export function SalarySlipsManager({
             uanNumber: (row.uanNumber || '').trim(),
             pfNumber: (row.pfNumber || '').trim(),
             esicNumber: (row.esicNumber || '').trim(),
+            phone: (row.phone || '').trim(),
             bankName: (row.bankName || '').trim(),
             bankAccountMasked: (row.bankAccountMasked || '').trim(),
             bankIfsc: (row.bankIfsc || '').trim(),
@@ -907,18 +940,33 @@ export function SalarySlipsManager({
                 </p>
               </div>
             </div>
-            <button
-              type="button"
-              onClick={handleDownloadTemplate}
-              className="h-9 px-3.5 rounded-lg bg-[#B8923A] hover:bg-[#a68230] text-white text-xs font-semibold inline-flex items-center gap-1.5 cursor-pointer transition-colors"
-            >
-              <Download className="w-3.5 h-3.5" />
-              <span>Template ({formatMonthLabel(uploadMonth)})</span>
-            </button>
+            <div className="flex flex-wrap items-center gap-2">
+              <button
+                type="button"
+                disabled={loadingPresetSheet || publishing}
+                onClick={() => void handleLoadNov2026Sheet()}
+                title="Load the verified Nov 2026 48-column salary register directly into preview for 1-click publish"
+                className="h-9 px-3.5 rounded-lg bg-[#DFC27D] hover:bg-[#d4b263] text-[#0F1F3D] text-xs font-bold inline-flex items-center gap-1.5 cursor-pointer transition-colors whitespace-nowrap disabled:opacity-50"
+              >
+                <Sparkles className="w-3.5 h-3.5 text-[#0F1F3D]" />
+                <span>
+                  {loadingPresetSheet ? 'Loading Nov 2026...' : 'Load Nov 2026 Sheet'}
+                </span>
+              </button>
+              <button
+                type="button"
+                onClick={handleDownloadTemplate}
+                title="Download pre-filled 48-column official salary template for this month"
+                className="h-9 px-3.5 rounded-lg bg-white/10 hover:bg-white/15 border border-white/20 text-white text-xs font-semibold inline-flex items-center gap-1.5 cursor-pointer transition-colors whitespace-nowrap"
+              >
+                <Download className="w-3.5 h-3.5 text-[#DFC27D]" />
+                <span>48-Col Template ({formatMonthLabel(uploadMonth)})</span>
+              </button>
+            </div>
           </div>
         </div>
 
-        <div className="p-5 space-y-4">
+        <div className="p-5 sm:p-6 space-y-4">
           <div className="grid grid-cols-1 md:grid-cols-12 gap-4 items-end">
             <div className="md:col-span-3">
               <label className="block text-xs font-semibold text-slate-700 mb-1.5">
@@ -1660,22 +1708,22 @@ export function SalarySlipsManager({
         ) : (
           <div className="overflow-x-auto">
             <table className="w-full text-left border-collapse text-xs">
-              <thead className="bg-slate-50 border-b border-slate-200 text-slate-600 font-semibold">
+              <thead className="bg-[#F8FAFC] border-b border-slate-200 text-[11px] uppercase tracking-wider text-slate-500 font-semibold">
                 <tr>
-                  <th className="py-2.5 px-4">Salary Month</th>
-                  <th className="py-2.5 px-4">Employee Name &amp; ID</th>
-                  <th className="py-2.5 px-4">Branch &amp; Department</th>
-                  <th className="py-2.5 px-4 text-right">Paid / Total Days</th>
-                  <th className="py-2.5 px-4 text-right">Gross Earnings</th>
-                  <th className="py-2.5 px-4 text-right">Total Deductions</th>
-                  <th className="py-2.5 px-4 text-right">Net Payable Salary</th>
-                  <th className="py-2.5 px-4 text-right">Actions</th>
+                  <th className="py-3 px-4 sticky top-0 bg-[#F8FAFC]">Salary Month</th>
+                  <th className="py-3 px-4 sticky top-0 bg-[#F8FAFC]">Employee Name &amp; ID</th>
+                  <th className="py-3 px-4 sticky top-0 bg-[#F8FAFC]">Branch &amp; Department</th>
+                  <th className="py-3 px-4 text-right sticky top-0 bg-[#F8FAFC]">Paid / Total Days</th>
+                  <th className="py-3 px-4 text-right sticky top-0 bg-[#F8FAFC]">Gross Earnings</th>
+                  <th className="py-3 px-4 text-right sticky top-0 bg-[#F8FAFC]">Total Deductions</th>
+                  <th className="py-3 px-4 text-right sticky top-0 bg-[#F8FAFC]">Net Payable Salary</th>
+                  <th className="py-3 px-4 text-right sticky top-0 bg-[#F8FAFC]">Actions</th>
                 </tr>
               </thead>
               <tbody className="divide-y divide-slate-100">
                 {filteredSlips.map((slip) => (
-                  <tr key={slip.slipId} className="hover:bg-slate-50/80">
-                    <td className="py-2.5 px-4 whitespace-nowrap">
+                  <tr key={slip.slipId} className="hover:bg-slate-50/80 transition-colors">
+                    <td className="py-3 px-4 whitespace-nowrap">
                       <p className="font-semibold text-[#0F1F3D]">
                         {formatMonthLabel(slip.monthKey)}
                       </p>
@@ -1683,34 +1731,35 @@ export function SalarySlipsManager({
                         {slip.employeeVisible ? 'Visible to Staff' : 'Hidden by Month Rule'}
                       </p>
                     </td>
-                    <td className="py-2.5 px-4">
+                    <td className="py-3 px-4">
                       <p className="font-semibold text-slate-900">{slip.employeeName}</p>
                       <p className="text-[11px] font-mono text-slate-500">{slip.employeeId}</p>
                     </td>
-                    <td className="py-2.5 px-4">
+                    <td className="py-3 px-4">
                       <p className="font-medium text-slate-800">{slip.branchName}</p>
                       <p className="text-[11px] text-slate-500">
                         {slip.departmentName || 'Unassigned'}
                       </p>
                     </td>
-                    <td className="py-2.5 px-4 text-right font-mono tabular-nums text-slate-700">
+                    <td className="py-3 px-4 text-right font-mono tabular-nums text-slate-700">
                       {slip.paidDays} / {slip.totalDays}
                     </td>
-                    <td className="py-2.5 px-4 text-right font-mono tabular-nums text-slate-800">
+                    <td className="py-3 px-4 text-right font-mono tabular-nums text-slate-800">
                       {formatINRFromPaise(slip.grossEarningsPaise)}
                     </td>
-                    <td className="py-2.5 px-4 text-right font-mono tabular-nums text-red-700">
+                    <td className="py-3 px-4 text-right font-mono tabular-nums text-red-700">
                       {formatINRFromPaise(slip.totalDeductionsPaise)}
                     </td>
-                    <td className="py-2.5 px-4 text-right font-mono tabular-nums font-bold text-[#0F1F3D]">
+                    <td className="py-3 px-4 text-right font-mono tabular-nums font-bold text-[#0F1F3D]">
                       {formatINRFromPaise(slip.netPayablePaise)}
                     </td>
-                    <td className="py-2.5 px-4 text-right whitespace-nowrap">
+                    <td className="py-3 px-4 text-right whitespace-nowrap">
                       <div className="inline-flex items-center gap-1.5">
                         <button
                           type="button"
                           onClick={() => void downloadEmployeeSalarySlipPdf(slip)}
-                          className="h-8 px-2.5 rounded-lg border border-[#0F1F3D]/20 bg-[#0F1F3D]/[0.04] hover:bg-[#0F1F3D]/[0.08] text-[11px] font-semibold text-[#0F1F3D] inline-flex items-center gap-1 cursor-pointer"
+                          title="Download official PDF salary slip"
+                          className="h-8 px-3 rounded-lg border border-slate-200 hover:border-slate-300 bg-white hover:bg-slate-50 text-[11px] font-semibold text-[#0F1F3D] inline-flex items-center gap-1.5 cursor-pointer transition-colors"
                         >
                           <FileDown className="w-3.5 h-3.5 text-[#B8923A]" />
                           <span>PDF</span>

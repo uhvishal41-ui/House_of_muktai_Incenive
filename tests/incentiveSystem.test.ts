@@ -6436,18 +6436,24 @@ test('87. Voice assistant supports dual Sarvam AI + ElevenLabs engines with zero
     getVoiceCapabilitiesStatus,
     resetElevenLabsRuntimeStateForTest,
     resetSarvamRuntimeStateForTest,
+    resetMiniMaxRuntimeStateForTest,
   } = await import('../server/voiceService.ts');
 
   resetElevenLabsRuntimeStateForTest();
   resetSarvamRuntimeStateForTest();
+  resetMiniMaxRuntimeStateForTest();
   const prevElKey = process.env.ELEVENLABS_API_KEY;
   const prevSarvamKey = process.env.SARVAM_API_KEY;
+  const prevMiniMaxKey = process.env.MINIMAX_API_KEY;
+  const prevMiniMaxVoice = process.env.MINIMAX_VOICE_ID;
   delete process.env.ELEVENLABS_API_KEY;
   delete process.env.SARVAM_API_KEY;
+  delete process.env.MINIMAX_API_KEY;
+  delete process.env.MINIMAX_VOICE_ID;
   try {
     const caps = getVoiceCapabilitiesStatus();
     assert.equal(caps.defaultProvider, 'sarvam');
-    assert.deepEqual(caps.availableProviders, ['sarvam', 'elevenlabs']);
+    assert.deepEqual(caps.availableProviders, ['minimax', 'sarvam', 'elevenlabs']);
     assert.equal(caps.sarvamSpeaker, 'mrunal');
     assert.equal(caps.sarvamModelId, 'bulbul:v3');
 
@@ -6469,14 +6475,18 @@ test('87. Voice assistant supports dual Sarvam AI + ElevenLabs engines with zero
       },
       (err: unknown) =>
         err instanceof DualTtsUnavailableError &&
+        err.miniMaxStatus === 'missing_key' &&
         err.sarvamStatus === 'missing_key' &&
         err.elevenLabsStatus === 'missing_key',
     );
   } finally {
     if (prevElKey !== undefined) process.env.ELEVENLABS_API_KEY = prevElKey;
     if (prevSarvamKey !== undefined) process.env.SARVAM_API_KEY = prevSarvamKey;
+    if (prevMiniMaxKey !== undefined) process.env.MINIMAX_API_KEY = prevMiniMaxKey;
+    if (prevMiniMaxVoice !== undefined) process.env.MINIMAX_VOICE_ID = prevMiniMaxVoice;
     resetElevenLabsRuntimeStateForTest();
     resetSarvamRuntimeStateForTest();
+    resetMiniMaxRuntimeStateForTest();
   }
 });
 
@@ -6921,6 +6931,261 @@ test('90. Main Owner can set/reset passwords for any Admin or Employee with same
   assert.ok(empMasterUiSrc.includes("{isMainOwner ? 'Main Owner' : 'Admin'} · Set Employee Password"));
   assert.ok(empMasterUiSrc.includes('{pwdTargetEmp && ('));
   assert.ok(empMasterUiSrc.includes('Employee Password Ready'));
+});
+
+// =========================================================================
+// TEST 91: MiniMax TTS (t2a_v2) Custom Voice Integration, Hex MP3 Decoding, Auto-Default & Render Config
+// =========================================================================
+test('91. MiniMax TTS engine validates env vars, builds t2a_v2 payloads with Marathi boost & optional GroupId, decodes hex MP3 with LRU cache, classifies API errors, and declares Render secrets', async () => {
+  const {
+    resolveMiniMaxConfig,
+    buildMiniMaxTtsUrl,
+    buildMiniMaxRequestPayload,
+    decodeMiniMaxAudioHexToBuffer,
+    classifyMiniMaxError,
+    openMiniMaxSpeechBuffer,
+    synthesizeDualProviderSpeech,
+    getVoiceCapabilitiesStatus,
+    resetMiniMaxRuntimeStateForTest,
+    MiniMaxSpeechError,
+  } = await import('../server/voiceService.ts');
+
+  // 1. Config & URL builder checks
+  assert.equal(resolveMiniMaxConfig({}).status, 'missing_key');
+  assert.equal(
+    resolveMiniMaxConfig({ MINIMAX_API_KEY: 'mm-key-123' }).status,
+    'missing_voice_id',
+  );
+  const cfgReady = resolveMiniMaxConfig({
+    MINIMAX_API_KEY: 'mm-key-123',
+    MINIMAX_VOICE_ID: 'muktai_custom_voice_01',
+    MINIMAX_GROUP_ID: '1987654321',
+  });
+  assert.equal(cfgReady.status, 'ready');
+  assert.equal(cfgReady.modelId, 'speech-2.8-turbo');
+  assert.equal(
+    buildMiniMaxTtsUrl(cfgReady.apiBaseUrl, cfgReady.groupId),
+    'https://api.minimax.io/v1/t2a_v2?GroupId=1987654321',
+  );
+  assert.equal(
+    buildMiniMaxTtsUrl('https://api.minimax.io', ''),
+    'https://api.minimax.io/v1/t2a_v2',
+  );
+
+  // 2. Request payload & hex MP3 decoding
+  const payload = buildMiniMaxRequestPayload({
+    text: 'नमस्कार मुक्ताई!',
+    voiceId: 'muktai_custom_voice_01',
+    modelId: 'speech-2.8-turbo',
+  });
+  assert.equal(payload.model, 'speech-2.8-turbo');
+  assert.equal(payload.stream, false);
+  assert.equal(payload.output_format, 'hex');
+  assert.equal(payload.language_boost, 'Marathi');
+  assert.equal(
+    (payload.voice_setting as { voice_id: string }).voice_id,
+    'muktai_custom_voice_01',
+  );
+
+  const sampleMp3Bytes = Buffer.from([0x49, 0x44, 0x33, 0x03, 0x00, 0x00, 0x00, 0x00]); // ID3 header
+  const decoded = decodeMiniMaxAudioHexToBuffer(sampleMp3Bytes.toString('hex'));
+  assert.deepEqual(decoded, sampleMp3Bytes);
+
+  // 3. Error classification
+  assert.equal(classifyMiniMaxError(401, 1004, 'invalid api key'), 'auth_rejected');
+  assert.equal(classifyMiniMaxError(200, 2049, 'invalid api key'), 'auth_rejected');
+  assert.equal(classifyMiniMaxError(200, 1008, 'insufficient balance'), 'quota_cooldown');
+  assert.equal(classifyMiniMaxError(429, 1002, 'rate limit reached'), 'quota_cooldown');
+  assert.equal(classifyMiniMaxError(500, 500, 'internal server error'), 'voice_error');
+
+  // 4. End-to-end mocked MiniMax synthesis + cache hit + automatic primary default
+  resetMiniMaxRuntimeStateForTest();
+  const prevKey = process.env.MINIMAX_API_KEY;
+  const prevVoice = process.env.MINIMAX_VOICE_ID;
+  const prevGroup = process.env.MINIMAX_GROUP_ID;
+  const prevFetch = globalThis.fetch;
+
+  process.env.MINIMAX_API_KEY = 'mm_test_secret_token_xyz';
+  process.env.MINIMAX_VOICE_ID = 'muktai_custom_voice_01';
+  process.env.MINIMAX_GROUP_ID = '99887766';
+
+  let fetchCalls = 0;
+  let lastUrl = '';
+  let lastAuthHeader = '';
+
+  globalThis.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
+    fetchCalls += 1;
+    lastUrl = String(input);
+    const headers = (init?.headers || {}) as Record<string, string>;
+    lastAuthHeader = headers.Authorization || '';
+    return new Response(
+      JSON.stringify({
+        data: { audio: sampleMp3Bytes.toString('hex'), status: 2 },
+        base_resp: { status_code: 0, status_msg: 'success' },
+      }),
+      { status: 200, headers: { 'Content-Type': 'application/json' } },
+    );
+  }) as typeof fetch;
+
+  try {
+    const caps = getVoiceCapabilitiesStatus();
+    assert.equal(caps.miniMaxConfigured, true);
+    assert.equal(caps.defaultProvider, 'minimax');
+    assert.equal(caps.ttsPrimaryProvider, 'minimax');
+
+    const first = await openMiniMaxSpeechBuffer('नमस्कार! मी मुक्ताई.');
+    assert.equal(first.provider, 'minimax');
+    assert.equal(first.mimeType, 'audio/mpeg');
+    assert.equal(first.voiceId, 'muktai_custom_voice_01');
+    assert.equal(first.cacheHit, false);
+    assert.deepEqual(first.buffer, sampleMp3Bytes);
+    assert.equal(lastUrl, 'https://api.minimax.io/v1/t2a_v2?GroupId=99887766');
+    assert.equal(lastAuthHeader, 'Bearer mm_test_secret_token_xyz');
+    assert.equal(fetchCalls, 1);
+
+    // Second call with same phrase hits RAM LRU cache without calling MiniMax again
+    const second = await synthesizeDualProviderSpeech({ text: 'नमस्कार! मी मुक्ताई.' });
+    assert.equal(second.provider, 'minimax');
+    assert.equal(second.cacheHit, true);
+    assert.equal(fetchCalls, 1);
+
+    // Auth rejection error check
+    globalThis.fetch = (async () =>
+      new Response(
+        JSON.stringify({ base_resp: { status_code: 2049, status_msg: 'invalid api key' } }),
+        { status: 200, headers: { 'Content-Type': 'application/json' } },
+      )) as typeof fetch;
+
+    await assert.rejects(
+      async () => {
+        await openMiniMaxSpeechBuffer('चाचणी संदेश', { forceRefresh: true });
+      },
+      (err: unknown) => err instanceof MiniMaxSpeechError && err.reason === 'auth_rejected',
+    );
+  } finally {
+    globalThis.fetch = prevFetch;
+    if (prevKey === undefined) delete process.env.MINIMAX_API_KEY;
+    else process.env.MINIMAX_API_KEY = prevKey;
+    if (prevVoice === undefined) delete process.env.MINIMAX_VOICE_ID;
+    else process.env.MINIMAX_VOICE_ID = prevVoice;
+    if (prevGroup === undefined) delete process.env.MINIMAX_GROUP_ID;
+    else process.env.MINIMAX_GROUP_ID = prevGroup;
+    resetMiniMaxRuntimeStateForTest();
+  }
+
+  // 5. Render.yaml & .env.example & UI declare MiniMax
+  const renderYaml = fs.readFileSync(path.resolve(process.cwd(), 'render.yaml'), 'utf-8');
+  const envExample = fs.readFileSync(path.resolve(process.cwd(), '.env.example'), 'utf-8');
+  const assistantUi = fs.readFileSync(
+    path.resolve(process.cwd(), 'src/components/admin/MarathiVoiceAssistant.tsx'),
+    'utf-8',
+  );
+  assert.ok(renderYaml.includes('key: MINIMAX_API_KEY'));
+  assert.ok(renderYaml.includes('key: MINIMAX_VOICE_ID'));
+  assert.ok(renderYaml.includes('key: MINIMAX_MODEL_ID'));
+  assert.ok(renderYaml.includes('key: MINIMAX_GROUP_ID'));
+  assert.ok(envExample.includes('MINIMAX_API_KEY='));
+  assert.ok(envExample.includes('MINIMAX_VOICE_ID='));
+  assert.ok(assistantUi.includes('MiniMax'));
+});
+
+// =========================================================================
+// TEST 92: Official 48-Column Nov 2026 Payroll Register Format End-to-End Verification
+// =========================================================================
+test('92. Official 48-column payroll CSV parses multiline quoted ESIC, OTHER->paymentMode, MOBILE NO, mixed DOJ dates, NBSPs, negative ADVOCH ALLOW, and round-trips 48-col template', async () => {
+  const {
+    extractRawSalaryRowsFromCsv,
+    parseSalarySheetRows,
+    parseSalaryCsvText,
+    buildOfficial48ColPayrollTemplate,
+  } = await import('../src/lib/salarySlipEngine.ts');
+
+  const csvPath = path.resolve(process.cwd(), 'public/assets/aistudio/WORKING_NOV_2026_b2312d33.csv');
+  const csvText = fs.readFileSync(csvPath, 'utf-8');
+  const rawRows = extractRawSalaryRowsFromCsv(csvText);
+
+  // Build synthetic master employees for every EMP ID in the sheet
+  const mockEmpsMap = new Map<string, Employee>();
+  for (const r of rawRows) {
+    const empId = String(r.cells['EMP ID'] || '').trim();
+    const empName = String(r.cells['EMPLOYEE NAME'] || '').trim();
+    if (!empId && !empName) continue;
+    if (!mockEmpsMap.has(empId.toUpperCase())) {
+      mockEmpsMap.set(empId.toUpperCase(), {
+        ...EMPLOYEES[0],
+        employeeId: empId,
+        loginId: `HOM${empId}`,
+        authEmail: `${empId.toLowerCase()}@houseofmuktai.co.in`,
+        fullName: empName,
+        branchId: 'BARAMATI_MIDC',
+        branchName: String(r.cells['BRANCH'] || 'BARAMATI MIDC').trim(),
+        phone: '',
+        status: 'ACTIVE',
+      });
+    }
+  }
+
+  const summary = parseSalarySheetRows(rawRows, Array.from(mockEmpsMap.values()), '2026-11');
+
+  // 273 unique valid employee rows + 1 mid-month transfer duplicate (1924 SUDESH RAMDAS KADAM), 0 parse errors!
+  assert.equal(summary.errorRows.length, 0, `Expected 0 parse errors, got: ${summary.errorRows.map((e) => `${e.employeeId}:${e.errorCode}:${e.errorMessage}`).join('; ')}`);
+  assert.equal(summary.validRows.length, 273);
+  assert.equal(summary.duplicateRows.length, 1);
+  assert.equal(summary.duplicateRows[0].employeeId, '1924');
+
+  // 1. Multiline quoted ESIC cell (0765 VAISHALI NAMDEV SHINDE) parses intact with exact Net ₹16,276
+  const vaishali = summary.validRows.find((r) => r.employeeId === '0765');
+  assert.ok(vaishali, '0765 VAISHALI NAMDEV SHINDE must parse without splitting across newline');
+  assert.equal(vaishali.esicNumber, '3315991131');
+  assert.equal(vaishali.phone, '8237573745');
+  assert.equal(vaishali.grossEarningsPaise, 1_707_300);
+  assert.equal(vaishali.totalDeductionsPaise, 79_700);
+  assert.equal(vaishali.netPayablePaise, 1_627_600);
+  assert.equal(vaishali.paymentMode, 'DCR');
+
+  // 2. Non-breaking space stripped from ESIC NO + US M/D/YYYY DOJ normalized cleanly
+  const satish = summary.validRows.find((r) => r.employeeId === '0065');
+  assert.ok(satish);
+  assert.equal(satish.esicNumber, '3313542920');
+  assert.equal(satish.phone, '9767977909');
+  assert.equal(satish.dateOfJoining, '2022-01-27');
+  assert.equal(satish.paymentMode, 'DCR');
+
+  // 3. Indian DD/MM/YYYY DOJ also normalized cleanly (15/09/2024 -> 2024-09-15)
+  const shital = summary.validRows.find((r) => r.employeeId === '1759');
+  assert.ok(shital);
+  assert.equal(shital.dateOfJoining, '2024-09-15');
+  assert.equal(shital.paymentMode, 'NEFT');
+
+  // 4. Every single valid row gets DCR or NEFT from the OTHER column (zero empty paymentMode)
+  const emptyPaymentModes = summary.validRows.filter((r) => r.paymentMode !== 'DCR' && r.paymentMode !== 'NEFT');
+  assert.equal(emptyPaymentModes.length, 0, 'All 273 valid rows must resolve DCR or NEFT from OTHER column');
+
+  // 5. Zero formula cross-check mismatches across all 273 rows
+  const crossCheckWarnings = summary.validRows.filter((r) => Boolean(r.sheetCrossCheckWarning));
+  assert.equal(crossCheckWarnings.length, 0, `Expected 0 cross-check warnings, got: ${crossCheckWarnings.map((r) => r.sheetCrossCheckWarning).join('; ')}`);
+
+  // 6. Total Net of 273 valid rows + 1 duplicate row (₹5,045) equals CSV grand total ₹42,45,685 exactly
+  const combinedNetPaise = summary.totalNetPaise + summary.duplicateRows[0].netPayablePaise;
+  assert.equal(combinedNetPaise, 424_568_500);
+
+  // 7. 48-column official template generator produces all 48 exact headings and parses back cleanly
+  const tplCsv = buildOfficial48ColPayrollTemplate(EMPLOYEES, '2026-12', {
+    incentivePaiseByEmp: { [EMPLOYEES[0].employeeId.toUpperCase()]: 250_000 },
+    advanceRecoveryPaiseByEmp: { [EMPLOYEES[0].employeeId.toUpperCase()]: 50_000 },
+  });
+  const tplHeaderCols = tplCsv.split('\n')[0].split(',');
+  assert.equal(tplHeaderCols.length, 48);
+  assert.equal(tplHeaderCols[0], 'EMP ID');
+  assert.equal(tplHeaderCols[8], 'MOBILE NO');
+  assert.equal(tplHeaderCols[47], 'OTHER');
+  const reparsed = parseSalaryCsvText(tplCsv, EMPLOYEES, '2026-12');
+  const firstReparsed = reparsed.validRows.find((r) => r.employeeId === EMPLOYEES[0].employeeId);
+  assert.ok(firstReparsed);
+  assert.equal(firstReparsed.salesCommissionPaise, 250_000);
+  assert.equal(firstReparsed.advanceRecoveryPaise, 50_000);
+  assert.equal(firstReparsed.netPayablePaise, 200_000);
+  assert.ok(firstReparsed.paymentMode === 'DCR' || firstReparsed.paymentMode === 'NEFT');
 });
 
 

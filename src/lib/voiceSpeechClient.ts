@@ -35,7 +35,14 @@ export interface VoiceConverseResponse {
   usedModel?: string;
 }
 
-export type VoiceTtsProvider = 'sarvam' | 'elevenlabs';
+export type VoiceTtsProvider = 'minimax' | 'sarvam' | 'elevenlabs';
+export type MiniMaxHealthStatus =
+  | 'ready'
+  | 'missing_key'
+  | 'missing_voice_id'
+  | 'auth_rejected'
+  | 'quota_cooldown'
+  | 'voice_error';
 export type SarvamHealthStatus =
   | 'ready'
   | 'missing_key'
@@ -64,12 +71,15 @@ export type ElevenLabsFallbackReason =
 export const TTS_PROVIDER_STORAGE_KEY = 'hom_voice_tts_provider';
 
 export function getSavedTtsProvider(): VoiceTtsProvider {
-  if (typeof window === 'undefined') return 'sarvam';
+  if (typeof window === 'undefined') return 'minimax';
   try {
     const raw = window.localStorage.getItem(TTS_PROVIDER_STORAGE_KEY);
-    return raw === 'elevenlabs' ? 'elevenlabs' : 'sarvam';
+    if (raw === 'minimax' || raw === 'elevenlabs' || raw === 'sarvam') {
+      return raw;
+    }
+    return 'minimax';
   } catch {
-    return 'sarvam';
+    return 'minimax';
   }
 }
 
@@ -86,6 +96,11 @@ export interface VoiceCapabilitiesStatus {
   geminiConfigured: boolean;
   defaultProvider: VoiceTtsProvider;
   availableProviders: VoiceTtsProvider[];
+  miniMaxConfigured: boolean;
+  miniMaxStatus: MiniMaxHealthStatus;
+  miniMaxVoiceId: string;
+  miniMaxModelId: string;
+  miniMaxStatusMessageMr?: string;
   sarvamConfigured: boolean;
   sarvamStatus: SarvamHealthStatus;
   sarvamModelId: string;
@@ -113,9 +128,20 @@ export interface SpeechPlaybackMeta {
 
 export interface TtsUnavailableDetails {
   requestedProvider: VoiceTtsProvider;
+  miniMaxStatus?: MiniMaxHealthStatus;
   sarvamStatus?: SarvamHealthStatus;
   elevenLabsStatus?: ElevenLabsFallbackReason;
   errorMessage: string;
+}
+
+function parseVoiceProviderHeader(
+  headerVal: string | null,
+  fallback: VoiceTtsProvider,
+): VoiceTtsProvider {
+  if (headerVal === 'minimax' || headerVal === 'elevenlabs' || headerVal === 'sarvam') {
+    return headerVal;
+  }
+  return fallback;
 }
 
 async function getAdminAuthToken(): Promise<string> {
@@ -771,6 +797,7 @@ async function fetchTtsChunkIntoCache(params: {
     if (!resp.ok) {
       const errJson = (await resp.json().catch(() => ({}))) as {
         error?: string;
+        miniMaxStatus?: MiniMaxHealthStatus;
         sarvamStatus?: SarvamHealthStatus;
         elevenLabsStatus?: ElevenLabsFallbackReason;
       };
@@ -778,17 +805,20 @@ async function fetchTtsChunkIntoCache(params: {
         ok: false,
         details: {
           requestedProvider: params.requestedProvider,
+          miniMaxStatus: errJson.miniMaxStatus,
           sarvamStatus: errJson.sarvamStatus,
           elevenLabsStatus: errJson.elevenLabsStatus,
           errorMessage:
             errJson.error ||
-            'Sarvam AI आणि ElevenLabs दोन्ही आवाज सध्या उपलब्ध नाहीत. कृपया API Key किंवा कोटा तपासा.',
+            'व्हॉइस इंजिन सध्या उपलब्ध नाही. कृपया API Key किंवा कोटा तपासा.',
         },
       };
     }
 
-    const actualProvider: VoiceTtsProvider =
-      resp.headers.get('X-Voice-Provider') === 'elevenlabs' ? 'elevenlabs' : 'sarvam';
+    const actualProvider = parseVoiceProviderHeader(
+      resp.headers.get('X-Voice-Provider'),
+      params.requestedProvider,
+    );
     const fallbackUsed =
       resp.headers.get('X-Voice-Fallback') === '1' || actualProvider !== params.requestedProvider;
     const mimeType =
@@ -803,7 +833,7 @@ async function fetchTtsChunkIntoCache(params: {
         ok: false,
         details: {
           requestedProvider: params.requestedProvider,
-          errorMessage: 'Sarvam AI आणि ElevenLabs दोन्ही आवाज सध्या उपलब्ध नाहीत.',
+          errorMessage: 'व्हॉइस इंजिन सध्या उपलब्ध नाही.',
         },
       };
     }
@@ -981,14 +1011,16 @@ export async function speakNaturalMarathi(
     if (!resp.ok) {
       const errJson = (await resp.json().catch(() => ({}))) as {
         error?: string;
+        miniMaxStatus?: MiniMaxHealthStatus;
         sarvamStatus?: SarvamHealthStatus;
         elevenLabsStatus?: ElevenLabsFallbackReason;
       };
       const errorMessage =
         errJson.error ||
-        'Sarvam AI आणि ElevenLabs दोन्ही आवाज सध्या उपलब्ध नाहीत. कृपया API Key किंवा कोटा तपासा.';
+        'व्हॉइस इंजिन सध्या उपलब्ध नाही. कृपया API Key किंवा कोटा तपासा.';
       options?.onUnavailable?.({
         requestedProvider,
+        miniMaxStatus: errJson.miniMaxStatus,
         sarvamStatus: errJson.sarvamStatus,
         elevenLabsStatus: errJson.elevenLabsStatus,
         errorMessage,
@@ -996,8 +1028,10 @@ export async function speakNaturalMarathi(
       return 'unavailable';
     }
 
-    const actualProvider: VoiceTtsProvider =
-      resp.headers.get('X-Voice-Provider') === 'elevenlabs' ? 'elevenlabs' : 'sarvam';
+    const actualProvider = parseVoiceProviderHeader(
+      resp.headers.get('X-Voice-Provider'),
+      requestedProvider,
+    );
     const fallbackUsed =
       resp.headers.get('X-Voice-Fallback') === '1' || actualProvider !== requestedProvider;
     const mimeType =

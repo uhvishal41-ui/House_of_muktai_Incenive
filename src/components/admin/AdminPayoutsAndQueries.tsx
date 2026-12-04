@@ -573,7 +573,7 @@ export function AdminPayoutsAndQueries({
     <div className="space-y-6">
       {/* Sub-navigation & Month Selector */}
       <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-4">
-        <div className="inline-flex p-1 bg-slate-200/70 rounded-lg text-sm overflow-x-auto">
+        <div className="inline-flex p-1 bg-slate-100 border border-slate-200/80 rounded-xl text-sm overflow-x-auto">
           {(
             [
               ['payouts', 'Payout Settlement'],
@@ -585,10 +585,10 @@ export function AdminPayoutsAndQueries({
               key={key}
               type="button"
               onClick={() => setSubTab(key)}
-              className={`px-3.5 py-2 rounded-md text-xs font-medium whitespace-nowrap transition-colors cursor-pointer ${
+              className={`h-9 px-3.5 rounded-lg text-xs font-semibold whitespace-nowrap transition-colors cursor-pointer ${
                 subTab === key
-                  ? 'bg-white text-slate-900 shadow-xs'
-                  : 'text-slate-600 hover:text-slate-900'
+                  ? 'bg-[#0F1F3D] text-white shadow-2xs'
+                  : 'text-slate-600 hover:text-[#0F1F3D]'
               }`}
             >
               {label}
@@ -596,16 +596,17 @@ export function AdminPayoutsAndQueries({
           ))}
         </div>
 
-        <div className="inline-flex flex-wrap items-center gap-1.5 p-1 rounded-xl bg-slate-100/90 border border-slate-200/80 self-start lg:self-auto">
+        <div className="flex flex-wrap items-center gap-2 self-start lg:self-auto">
           <select
             aria-label="Select month"
+            title="Select incentive month"
             value={selectedMonth}
             disabled={availableMonths.length === 0}
             onChange={(e) => {
               setSelectedMonth(e.target.value);
               setSelectedIds([]);
             }}
-            className="h-8 px-2.5 rounded-lg border border-slate-200 bg-white text-xs font-medium text-slate-800 disabled:opacity-60"
+            className="h-9 px-3 rounded-lg border border-slate-200 hover:border-slate-300 bg-white text-xs font-semibold text-[#0F1F3D] disabled:opacity-60 focus:outline-none focus:ring-2 focus:ring-[#0F1F3D]/15 focus:border-[#0F1F3D] cursor-pointer"
           >
             {availableMonths.length === 0 ? (
               <option value="">No Published Months</option>
@@ -619,12 +620,13 @@ export function AdminPayoutsAndQueries({
           </select>
           <select
             aria-label="Filter by branch"
+            title="Filter payouts and queries by branch"
             value={selectedBranch}
             onChange={(e) => {
               setSelectedBranch(e.target.value);
               setSelectedIds([]);
             }}
-            className="h-8 px-2.5 rounded-lg border border-slate-200 bg-white text-xs font-medium text-slate-800"
+            className="h-9 px-3 rounded-lg border border-slate-200 hover:border-slate-300 bg-white text-xs font-semibold text-[#0F1F3D] focus:outline-none focus:ring-2 focus:ring-[#0F1F3D]/15 focus:border-[#0F1F3D] cursor-pointer"
           >
             <option value="ALL">All Branches ({branches.length})</option>
             {branches.map((b) => (
@@ -842,18 +844,21 @@ export function AdminPayoutsAndQueries({
             </form>
           )}
 
-          <div className="bg-white border border-slate-200 rounded-xl overflow-hidden">
+          <div className="bg-white border border-slate-200 rounded-xl shadow-2xs overflow-hidden">
             {payoutRows.length === 0 ? (
-              <div className="p-12 text-center text-sm text-slate-500">
-                No published employee incentives match your filter for{' '}
-                {formatMonthLabel(selectedMonth)}.
+              <div className="p-12 text-center space-y-1">
+                <p className="text-sm font-semibold text-slate-700">No matching incentive payouts</p>
+                <p className="text-xs text-slate-500">
+                  No published employee incentives match your filter for{' '}
+                  {formatMonthLabel(selectedMonth)}.
+                </p>
               </div>
             ) : (
               <div className="overflow-x-auto">
                 <table className="w-full text-left border-collapse text-xs">
                   <thead>
-                    <tr className="border-b border-slate-200 bg-slate-50 font-semibold text-slate-600">
-                      <th className="py-3 px-3 w-8">
+                    <tr className="border-b border-slate-200 bg-[#F8FAFC] text-[11px] font-semibold uppercase tracking-wider text-slate-500">
+                      <th className="py-3 px-3.5 w-10 sticky top-0 bg-[#F8FAFC]">
                         <input
                           type="checkbox"
                           checked={allSelected}
@@ -865,13 +870,13 @@ export function AdminPayoutsAndQueries({
                           aria-label="Select all employees"
                         />
                       </th>
-                      <th className="py-3 px-3">Employee / Branch</th>
-                      <th className="py-3 px-3 text-right">Gross Incentive</th>
-                      <th className="py-3 px-3 text-right">Adjustments</th>
-                      <th className="py-3 px-3 text-right">Net Payable</th>
-                      <th className="py-3 px-3">Payout Status</th>
-                      <th className="py-3 px-3">Mode / Reference</th>
-                      <th className="py-3 px-3 text-right">Actions</th>
+                      <th className="py-3 px-3 sticky top-0 bg-[#F8FAFC]">Employee / Branch</th>
+                      <th className="py-3 px-3 text-right sticky top-0 bg-[#F8FAFC]">Gross Incentive</th>
+                      <th className="py-3 px-3 text-right sticky top-0 bg-[#F8FAFC]">Adjustments</th>
+                      <th className="py-3 px-3 text-right sticky top-0 bg-[#F8FAFC]">Net Payable</th>
+                      <th className="py-3 px-3 sticky top-0 bg-[#F8FAFC]">Payout Status</th>
+                      <th className="py-3 px-3 sticky top-0 bg-[#F8FAFC]">Mode / Reference</th>
+                      <th className="py-3 px-3.5 text-right sticky top-0 bg-[#F8FAFC]">Actions</th>
                     </tr>
                   </thead>
                   <tbody className="divide-y divide-slate-100">

@@ -160,11 +160,11 @@ export function LoginView() {
   };
 
   return (
-    <div className="min-h-[100dvh] w-full overflow-x-hidden bg-[#F5F7FA] flex flex-col">
+    <div className="min-h-[100dvh] w-full overflow-x-hidden bg-[#F8FAFC] flex flex-col">
       <div className="h-1 w-full bg-gradient-to-r from-[#0F1F3D] via-[#1E3A5F] to-[#B8923A]" />
 
-      <header className="w-full border-b border-slate-200/90 bg-white">
-        <div className="max-w-6xl mx-auto px-4 sm:px-6 h-14 sm:h-16 flex items-center justify-between gap-4">
+      <header className="w-full border-b border-slate-200 bg-white/95 backdrop-blur-md">
+        <div className="max-w-6xl mx-auto px-4 sm:px-6 h-16 flex items-center justify-between gap-4">
           <div className="flex items-center gap-2.5 shrink-0">
             <BrandLogo size="sm" />
             <ContinuousAnimatedBrandName
@@ -181,7 +181,8 @@ export function LoginView() {
             <button
               type="button"
               onClick={toggleLang}
-              className="h-8 px-2.5 rounded-lg border border-slate-200 bg-slate-50 hover:bg-slate-100 text-xs font-semibold text-[#0F1F3D] inline-flex items-center gap-1.5 cursor-pointer transition-colors"
+              title={isMr ? 'Switch to English' : 'मराठी भाषेत बदला'}
+              className="h-9 px-3 rounded-lg border border-slate-200 hover:border-slate-300 bg-white hover:bg-slate-50 text-xs font-semibold text-[#0F1F3D] inline-flex items-center gap-1.5 cursor-pointer transition-colors"
             >
               <Languages className="w-3.5 h-3.5 text-[#B8923A]" />
               <span>{isMr ? 'EN' : 'मराठी'}</span>
@@ -190,15 +191,15 @@ export function LoginView() {
         </div>
       </header>
 
-      <main className="flex-1 flex items-center justify-center p-3.5 sm:p-8">
+      <main className="flex-1 flex items-center justify-center p-4 sm:p-8">
         <motion.div
           initial={{ opacity: 0, y: 10 }}
           animate={{ opacity: 1, y: 0 }}
           transition={{ duration: 0.24, ease: [0.16, 1, 0.3, 1] }}
-          className="w-full max-w-4xl grid grid-cols-1 lg:grid-cols-12 items-stretch bg-white border border-slate-200/90 rounded-2xl overflow-hidden shadow-xs"
+          className="w-full max-w-4xl grid grid-cols-1 lg:grid-cols-12 items-stretch bg-white border border-slate-200 rounded-2xl overflow-hidden shadow-sm"
         >
           {/* Left Executive Corporate Navy Panel */}
-          <div className="lg:col-span-5 bg-[#0F1F3D] text-white p-6 lg:p-8 flex flex-col justify-center relative overflow-hidden">
+          <div className="lg:col-span-5 bg-[#0F1F3D] text-white p-7 lg:p-9 flex flex-col justify-center relative overflow-hidden">
             <div className="absolute top-0 inset-x-0 h-1 bg-gradient-to-r from-[#B8923A] via-[#DFC27D] to-[#B8923A]" />
 
             <div className="space-y-4">
@@ -222,10 +223,10 @@ export function LoginView() {
           </div>
 
           {/* Right Auth Form Panel */}
-          <div className="lg:col-span-7 p-6 lg:p-8 flex flex-col justify-center bg-white">
-            <div className="mb-5">
+          <div className="lg:col-span-7 p-7 lg:p-9 flex flex-col justify-center bg-white">
+            <div className="mb-6">
               <div
-                className="inline-flex p-1 bg-slate-100 border border-slate-200/80 rounded-xl mb-4"
+                className="inline-flex p-1 bg-slate-100 border border-slate-200 rounded-xl mb-5"
                 role="tablist"
               >
                 <button
@@ -236,7 +237,7 @@ export function LoginView() {
                     setPortalMode('admin');
                     setError(null);
                   }}
-                  className={`h-8 px-3.5 text-xs font-semibold rounded-lg transition-colors whitespace-nowrap cursor-pointer ${
+                  className={`h-9 px-4 text-xs font-semibold rounded-lg transition-colors whitespace-nowrap cursor-pointer ${
                     portalMode === 'admin'
                       ? 'bg-[#0F1F3D] text-white shadow-xs'
                       : 'text-slate-600 hover:text-slate-900'
@@ -252,7 +253,7 @@ export function LoginView() {
                     setPortalMode('staff');
                     setError(null);
                   }}
-                  className={`h-8 px-3.5 text-xs font-semibold rounded-lg transition-colors whitespace-nowrap cursor-pointer ${
+                  className={`h-9 px-4 text-xs font-semibold rounded-lg transition-colors whitespace-nowrap cursor-pointer ${
                     portalMode === 'staff'
                       ? 'bg-[#0F1F3D] text-white shadow-xs'
                       : 'text-slate-600 hover:text-slate-900'
@@ -262,14 +263,14 @@ export function LoginView() {
                 </button>
               </div>
 
-              <h2 className="text-lg font-semibold text-[#0F1F3D]">
+              <h2 className="text-xl font-bold text-[#0F1F3D] tracking-tight">
                 {portalMode === 'admin'
                   ? 'Admin Sign In'
                   : isMr
                     ? 'कर्मचारी लॉगिन (Employee Sign In)'
                     : 'Employee Sign In'}
               </h2>
-              <p className="text-xs text-slate-500 mt-1">
+              <p className="text-xs sm:text-[13px] text-slate-500 mt-1.5 leading-relaxed">
                 {portalMode === 'admin'
                   ? 'Sign in with your assigned Admin Username and Password.'
                   : isMr

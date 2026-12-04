@@ -52,13 +52,13 @@ export function CompanyLetterhead({
   rightSlot,
 }: CompanyLetterheadProps) {
   return (
-    <div className="bg-white border border-slate-200/90 rounded-xl overflow-hidden shadow-2xs">
+    <div className="bg-white border border-slate-200 rounded-xl overflow-hidden shadow-2xs">
       <div className="h-1 w-full bg-gradient-to-r from-[#0F1F3D] via-[#1E3A5F] to-[#B8923A]" />
-      <div className="px-4 py-3.5 sm:px-5 sm:py-4 flex flex-col md:flex-row md:items-center justify-between gap-3.5">
+      <div className="px-5 py-4 sm:px-6 sm:py-5 flex flex-col md:flex-row md:items-center justify-between gap-4">
         <div className="flex items-center gap-3.5 min-w-0">
           <BrandLogo size="md" />
           <div className="min-w-0">
-            <div className="flex flex-wrap items-baseline gap-x-2 gap-y-0.5">
+            <div className="flex flex-wrap items-baseline gap-x-2.5 gap-y-0.5">
               <h2 className="text-base sm:text-lg font-bold tracking-tight text-[#0F1F3D]">
                 {COMPANY_BRAND.brandName}
               </h2>
@@ -66,7 +66,7 @@ export function CompanyLetterhead({
                 {COMPANY_BRAND.legalName}
               </span>
             </div>
-            <div className="mt-0.5 flex flex-wrap items-center gap-x-2 gap-y-0.5 text-xs text-slate-500">
+            <div className="mt-1 flex flex-wrap items-center gap-x-2 gap-y-0.5 text-xs sm:text-[13px] text-slate-500">
               <span className="font-semibold text-slate-800">{documentTitle}</span>
               {subtitle && (
                 <>

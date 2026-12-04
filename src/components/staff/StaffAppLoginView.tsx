@@ -64,11 +64,11 @@ export function StaffAppLoginView() {
   };
 
   return (
-    <div className="min-h-[100dvh] w-full overflow-x-hidden bg-[#F5F7FA] flex flex-col">
+    <div className="min-h-[100dvh] w-full overflow-x-hidden bg-[#F8FAFC] flex flex-col">
       <div className="h-1 w-full bg-gradient-to-r from-[#0F1F3D] via-[#1E3A5F] to-[#B8923A]" />
 
       {/* Compact Mobile Top Bar */}
-      <header className="sticky top-0 z-30 h-14 bg-white/95 backdrop-blur-md border-b border-slate-200/90">
+      <header className="sticky top-0 z-30 h-14 bg-white/95 backdrop-blur-md border-b border-slate-200">
         <div className="max-w-md mx-auto px-3.5 h-full flex items-center justify-between gap-2">
           <div className="flex items-center gap-2.5 min-w-0">
             <BrandLogo size="xs" />
@@ -109,20 +109,20 @@ export function StaffAppLoginView() {
         </div>
       </header>
 
-      <main className="flex-1 flex flex-col items-center justify-center px-3.5 py-5 sm:py-8">
+      <main className="flex-1 flex flex-col items-center justify-center px-4 py-6 sm:py-10">
         <motion.div
           initial={{ opacity: 0, y: 10 }}
           animate={{ opacity: 1, y: 0 }}
           transition={{ duration: 0.24, ease: [0.16, 1, 0.3, 1] }}
-          className="w-full max-w-md bg-white border border-slate-200/90 rounded-2xl overflow-hidden shadow-xs"
+          className="w-full max-w-md bg-white border border-slate-200 rounded-2xl overflow-hidden shadow-sm"
         >
           {/* Executive Navy App Header */}
-          <div className="bg-[#0F1F3D] text-white px-5 py-5 relative">
+          <div className="bg-[#0F1F3D] text-white px-6 py-5 relative">
             <div className="absolute top-0 inset-x-0 h-1 bg-gradient-to-r from-[#B8923A] via-[#DFC27D] to-[#B8923A]" />
             <div className="flex items-center gap-3.5">
               <BrandLogo size="md" className="border-[#B8923A]/40 shrink-0 shadow-sm" />
               <div className="min-w-0">
-                <h1 className="text-base sm:text-lg font-bold tracking-tight text-white leading-tight">
+                <h1 className="text-base sm:text-lg font-bold tracking-tight text-white leading-snug">
                   {isMr ? 'कर्मचारी लॉगिन' : 'Employee Sign In'}
                 </h1>
                 <p className="text-[11px] font-medium text-[#DFC27D] truncate mt-0.5">
@@ -132,7 +132,7 @@ export function StaffAppLoginView() {
             </div>
           </div>
 
-          <div className="p-5 space-y-4">
+          <div className="p-6 space-y-5">
             <AnimatePresence>
               {error && (
                 <motion.div

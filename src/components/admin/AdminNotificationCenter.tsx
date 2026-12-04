@@ -45,12 +45,17 @@ export function AdminNotificationCenter({ batches, employeeQueries, onNavigate }
         type="button"
         onClick={() => setOpen((prev) => !prev)}
         aria-label={`Admin Notifications (${totalActionable} pending)`}
+        title={
+          totalActionable > 0
+            ? `Action Center (${totalActionable} pending items)`
+            : 'Action Center (all clear)'
+        }
         aria-expanded={open}
-        className="relative h-8 w-8 rounded-lg bg-white hover:bg-slate-50 border border-slate-200/90 text-[#0F1F3D] inline-flex items-center justify-center cursor-pointer transition-colors"
+        className="relative h-9 w-9 rounded-lg bg-white hover:bg-slate-50 border border-slate-200 hover:border-slate-300 text-slate-700 hover:text-[#0F1F3D] inline-flex items-center justify-center cursor-pointer transition-colors shrink-0"
       >
         <Bell className="w-4 h-4" />
         {totalActionable > 0 && (
-          <span className="absolute -top-1 -right-1 min-w-[16px] h-4 px-1 rounded-full bg-[#B8923A] text-[#0F1F3D] text-[10px] font-bold font-mono flex items-center justify-center">
+          <span className="absolute -top-1 -right-1 min-w-[17px] h-[17px] px-1 rounded-full bg-[#B8923A] text-[#0F1F3D] text-[10px] font-bold font-mono tabular-nums flex items-center justify-center ring-2 ring-white">
             {totalActionable > 99 ? '99+' : totalActionable}
           </span>
         )}

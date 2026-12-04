@@ -324,7 +324,7 @@ const voiceConverseSchema = z.object({
 
 const voiceTtsSchema = z.object({
   text: z.string().min(1).max(900),
-  provider: z.enum(['sarvam', 'elevenlabs']).default('sarvam'),
+  provider: z.enum(['minimax', 'sarvam', 'elevenlabs']).optional(),
   forceRefresh: z.boolean().optional(),
 });
 
@@ -346,6 +346,7 @@ async function handleDualJsonTts(req: AuthenticatedRequest, res: express.Respons
       res.status(503).json({
         error: err.message,
         requestedProvider: err.requestedProvider,
+        miniMaxStatus: err.miniMaxStatus,
         sarvamStatus: err.sarvamStatus,
         elevenLabsStatus: err.elevenLabsStatus,
         elevenLabsOnly: false,
@@ -367,7 +368,7 @@ async function handleDualJsonTts(req: AuthenticatedRequest, res: express.Respons
     const message =
       err instanceof Error
         ? err.message
-        : 'Sarvam AI आणि ElevenLabs दोन्ही व्हॉइस इंजिन सध्या उपलब्ध नाहीत.';
+        : 'व्हॉइस इंजिन सध्या उपलब्ध नाही. कृपया API Key तपासा.';
     res.status(503).json({ error: message, elevenLabsOnly: false });
   }
 }
@@ -436,7 +437,8 @@ async function handleDualStreamTts(req: AuthenticatedRequest, res: express.Respo
     }
 
     res.status(503).json({
-      error: 'Sarvam AI आणि ElevenLabs दोन्ही आवाज सध्या उपलब्ध नाहीत.',
+      error: 'व्हॉइस इंजिन सध्या उपलब्ध नाही.',
+      miniMaxStatus: 'voice_error',
       elevenLabsStatus: 'voice_error',
       sarvamStatus: 'voice_error',
       elevenLabsOnly: false,
@@ -450,6 +452,7 @@ async function handleDualStreamTts(req: AuthenticatedRequest, res: express.Respo
       res.status(503).json({
         error: err.message,
         requestedProvider: err.requestedProvider,
+        miniMaxStatus: err.miniMaxStatus,
         sarvamStatus: err.sarvamStatus,
         elevenLabsStatus: err.elevenLabsStatus,
         elevenLabsOnly: false,
@@ -471,7 +474,7 @@ async function handleDualStreamTts(req: AuthenticatedRequest, res: express.Respo
     const message =
       err instanceof Error
         ? err.message
-        : 'Sarvam AI आणि ElevenLabs दोन्ही आवाज सध्या उपलब्ध नाहीत.';
+        : 'व्हॉइस इंजिन सध्या उपलब्ध नाही.';
     res.status(503).json({ error: message, elevenLabsOnly: false });
   }
 }

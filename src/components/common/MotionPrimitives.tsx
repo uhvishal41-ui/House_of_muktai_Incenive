@@ -177,24 +177,61 @@ export function BrandSplashScreen({
  */
 export function WorkspaceSkeleton() {
   return (
-    <div className="space-y-4" aria-busy="true" aria-label="Loading view">
-      <div className="grid grid-cols-1 sm:grid-cols-2 xl:grid-cols-4 gap-4">
-        {[1, 2, 3, 4].map((n) => (
+    <div className="space-y-6" aria-busy="true" aria-label="Loading view">
+      {/* Header card skeleton */}
+      <div className="bg-white border border-slate-200 rounded-xl p-5 flex flex-col sm:flex-row sm:items-center justify-between gap-4 animate-pulse">
+        <div className="flex items-center gap-3.5">
+          <div className="w-11 h-11 rounded-xl bg-slate-200/80 shrink-0" />
+          <div className="space-y-2">
+            <div className="h-4 w-44 bg-slate-200 rounded" />
+            <div className="h-3 w-32 bg-slate-100 rounded" />
+          </div>
+        </div>
+        <div className="flex items-center gap-2">
+          <div className="h-9 w-36 bg-slate-100 rounded-lg" />
+          <div className="h-9 w-32 bg-slate-100 rounded-lg" />
+        </div>
+      </div>
+
+      {/* KPI Cards skeleton */}
+      <div className="grid grid-cols-1 md:grid-cols-3 gap-4 sm:gap-5">
+        {[1, 2, 3].map((n) => (
           <div
             key={n}
-            className="h-28 bg-white border border-slate-200/90 rounded-xl p-5 flex flex-col justify-between animate-pulse"
+            className="h-36 bg-white border border-slate-200 rounded-xl p-5 sm:p-6 flex flex-col justify-between animate-pulse"
           >
-            <div className="h-3 w-24 bg-slate-200 rounded" />
-            <div className="h-7 w-32 bg-slate-200 rounded" />
-            <div className="h-2.5 w-20 bg-slate-100 rounded" />
+            <div className="flex items-center justify-between">
+              <div className="space-y-1.5">
+                <div className="h-3.5 w-28 bg-slate-200 rounded" />
+                <div className="h-2.5 w-20 bg-slate-100 rounded" />
+              </div>
+              <div className="w-8 h-8 rounded-lg bg-slate-100" />
+            </div>
+            <div className="space-y-2">
+              <div className="h-8 w-36 bg-slate-200 rounded" />
+              <div className="h-3 w-44 bg-slate-100 rounded" />
+            </div>
           </div>
         ))}
       </div>
-      <div className="h-72 bg-white border border-slate-200/90 rounded-xl p-6 space-y-4 animate-pulse">
-        <div className="h-4 w-44 bg-slate-200 rounded" />
-        <div className="space-y-2.5">
+
+      {/* Table card skeleton */}
+      <div className="bg-white border border-slate-200 rounded-xl overflow-hidden animate-pulse">
+        <div className="px-5 py-4 border-b border-slate-100 flex items-center justify-between">
+          <div className="space-y-1.5">
+            <div className="h-4 w-40 bg-slate-200 rounded" />
+            <div className="h-3 w-56 bg-slate-100 rounded" />
+          </div>
+          <div className="h-8 w-28 bg-slate-100 rounded-lg" />
+        </div>
+        <div className="p-5 space-y-3">
           {[1, 2, 3, 4, 5].map((row) => (
-            <div key={row} className="h-9 w-full bg-slate-100 rounded-lg" />
+            <div key={row} className="grid grid-cols-12 gap-4 items-center py-1">
+              <div className="col-span-5 h-4 bg-slate-100 rounded" />
+              <div className="col-span-2 h-4 bg-slate-100 rounded" />
+              <div className="col-span-2 h-4 bg-slate-100 rounded" />
+              <div className="col-span-3 h-4 bg-slate-200/80 rounded" />
+            </div>
           ))}
         </div>
       </div>

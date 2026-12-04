@@ -86,7 +86,11 @@ const NON_SALE_ID_KEYWORDS = new Set([
  * into clean blank strings so they never pollute Employee Master or PDF Salary Slips.
  */
 export function cleanExcelTextCell(raw: unknown): string {
-  const s = String(raw ?? '').trim();
+  const s = String(raw ?? '')
+    .replace(/[\u00A0\uFFFD]/g, ' ')
+    .replace(/[\r\n]+/g, ' ')
+    .replace(/\s+/g, ' ')
+    .trim();
   if (!s || EXCEL_ERROR_TOKEN_RE.test(s)) return '';
   return s;
 }
@@ -306,6 +310,7 @@ export interface ParsedSalaryRow {
   uanNumber: string;
   pfNumber: string;
   esicNumber: string;
+  phone: string;
   bankName: string;
   bankAccountMasked: string;
   bankIfsc: string;
@@ -427,11 +432,17 @@ export function normalizeDateCellToIso(raw: unknown): string {
   if (!s) return '';
   if (/^\d{4}-\d{2}-\d{2}$/.test(s)) return s;
 
-  const dmy = s.match(/^(\d{1,2})[/-](\d{1,2})[/-](\d{4})$/);
-  if (dmy) {
-    const dd = dmy[1].padStart(2, '0');
-    const mm = dmy[2].padStart(2, '0');
-    const yyyy = dmy[3];
+  const dmyOrMdy = s.match(/^(\d{1,2})[/-](\d{1,2})[/-](\d{4})$/);
+  if (dmyOrMdy) {
+    const first = Number(dmyOrMdy[1]);
+    const second = Number(dmyOrMdy[2]);
+    const yyyy = dmyOrMdy[3];
+    // Handle both Indian DD/MM/YYYY (e.g. 15/09/2024) and Excel US M/D/YYYY (e.g. 1/27/2022, 9/15/2022)
+    if (first >= 1 && first <= 12 && second > 12 && second <= 31) {
+      return `${yyyy}-${String(first).padStart(2, '0')}-${String(second).padStart(2, '0')}`;
+    }
+    const dd = dmyOrMdy[1].padStart(2, '0');
+    const mm = dmyOrMdy[2].padStart(2, '0');
     return `${yyyy}-${mm}-${dd}`;
   }
   const ymd = s.match(/^(\d{4})[/-](\d{1,2})[/-](\d{1,2})$/);
@@ -672,13 +683,26 @@ export function parseSalarySheetRows(
         ['pfaccountnumber', 'providentfundnumber', 'pfnumber', 'pfno', 'epfno'],
       ),
     ).slice(0, 32);
-    const esicNumber = cleanExcelTextCell(
+    const rawEsicCell = cleanExcelTextCell(
       pickCellValue(
         normMap,
         ['esicnumber', 'esicno', 'esino', 'esinumber'],
         ['esicnumber', 'esicno', 'esino', 'esinumber'],
       ),
-    ).slice(0, 32);
+    );
+    const esicNumber = (/^0+$/.test(rawEsicCell) ? '' : rawEsicCell).slice(0, 32);
+    const rawPhoneCell = cleanExcelTextCell(
+      pickCellValue(
+        normMap,
+        ['mobileno', 'mobilenumber', 'mobile', 'phoneno', 'phonenumber', 'phone', 'contactno'],
+        ['mobileno', 'mobilenumber', 'phoneno', 'phonenumber', 'contactno'],
+      ),
+    ).replace(/^(\d+)\.0+$/, '$1');
+    const phoneDigitsOnly = rawPhoneCell.replace(/[^0-9+]/g, '');
+    const phone =
+      !phoneDigitsOnly || /^0+$/.test(phoneDigitsOnly) || phoneDigitsOnly.length < 7
+        ? ''
+        : phoneDigitsOnly.slice(0, 24);
     const bankName = cleanExcelTextCell(
       pickCellValue(
         normMap,
@@ -1132,16 +1156,22 @@ export function parseSalarySheetRows(
         ['paymentmode', 'paymode'],
       ),
     );
-    // Auto-detect unnamed trailing Payment Mode column (e.g. 45th column in ALL BRANCH PAYSHEET containing DCR / NEFT)
+    // Auto-detect Payment Mode from `OTHER` column (48-col official paysheet: DCR / NEFT)
+    // or unnamed trailing column (45-col paysheet) when explicit Payment Mode column is absent
     if (!rawPaymentModeCell) {
-      const UNNAMED_MODE_RE = /^(DCR|NEFT|RTGS|IMPS|UPI|CASH|CHEQUE|CHQ|BANK|BANKTRANSFER|DIRECTCREDIT)$/i;
-      for (const [origKey, origVal] of Object.entries(raw.cells)) {
-        const nk = normHeader(origKey);
-        if (!nk || /^col\d+$/.test(nk)) {
-          const candidate = cleanExcelTextCell(origVal);
-          if (candidate && UNNAMED_MODE_RE.test(candidate.replace(/\s+/g, ''))) {
-            rawPaymentModeCell = candidate;
-            break;
+      const MODE_VALUE_RE = /^(DCR|NEFT|RTGS|IMPS|UPI|CASH|CHEQUE|CHQ|BANK|BANKTRANSFER|DIRECTCREDIT)$/i;
+      const otherModeCandidate = cleanExcelTextCell(normMap.get('other'));
+      if (otherModeCandidate && MODE_VALUE_RE.test(otherModeCandidate.replace(/\s+/g, ''))) {
+        rawPaymentModeCell = otherModeCandidate;
+      } else {
+        for (const [origKey, origVal] of Object.entries(raw.cells)) {
+          const nk = normHeader(origKey);
+          if (!nk || /^col\d+$/.test(nk)) {
+            const candidate = cleanExcelTextCell(origVal);
+            if (candidate && MODE_VALUE_RE.test(candidate.replace(/\s+/g, ''))) {
+              rawPaymentModeCell = candidate;
+              break;
+            }
           }
         }
       }
@@ -1467,6 +1497,7 @@ export function parseSalarySheetRows(
           (uanNumber && uanNumber !== (matched.uanNumber || '')) ||
           (pfNumber && pfNumber !== (matched.pfNumber || '')) ||
           (esicNumber && esicNumber !== (matched.esicNumber || '')) ||
+          (phone && phone !== (matched.phone || '')) ||
           (bankName && bankName !== (matched.bankName || '')) ||
           (bankAccountMasked && bankAccountMasked !== (matched.bankAccountMasked || '')) ||
           (bankIfsc && bankIfsc !== (matched.bankIfsc || ''))),
@@ -1496,6 +1527,7 @@ export function parseSalarySheetRows(
       uanNumber: uanNumber || matched?.uanNumber || '',
       pfNumber: pfNumber || matched?.pfNumber || '',
       esicNumber: esicNumber || matched?.esicNumber || '',
+      phone: phone || matched?.phone || '',
       bankName: bankName || matched?.bankName || '',
       bankAccountMasked: bankAccountMasked || matched?.bankAccountMasked || '',
       bankIfsc: bankIfsc || matched?.bankIfsc || '',
@@ -1566,48 +1598,80 @@ export function parseSalarySheetRows(
   };
 }
 
-function splitCsvLine(line: string): string[] {
-  const result: string[] = [];
+/**
+ * RFC-4180 compliant multi-line CSV parser that safely handles quoted cells containing
+ * embedded newlines (e.g. `"\n3315991131"` in Excel CSV exports) and strips non-breaking spaces.
+ */
+function parseCsvMatrixRfc4180(csvText: string): Array<{ rowNumber: number; cols: string[] }> {
+  const input = csvText.replace(/^\uFEFF/, '');
+  const records: Array<{ rowNumber: number; cols: string[] }> = [];
+  let cols: string[] = [];
   let current = '';
   let inQuotes = false;
-  for (let i = 0; i < line.length; i += 1) {
-    const ch = line[i];
-    if (ch === '"') {
-      if (inQuotes && line[i + 1] === '"') {
-        current += '"';
-        i += 1;
+  let logicalLineNumber = 1;
+  let recordStartLine = 1;
+
+  const cleanField = (val: string): string =>
+    val.replace(/[\u00A0\uFFFD]/g, ' ').replace(/[\r\n]+/g, ' ').trim();
+
+  for (let i = 0; i < input.length; i += 1) {
+    const ch = input[i];
+    if (inQuotes) {
+      if (ch === '"') {
+        if (input[i + 1] === '"') {
+          current += '"';
+          i += 1;
+        } else {
+          inQuotes = false;
+        }
       } else {
-        inQuotes = !inQuotes;
+        if (ch === '\n') logicalLineNumber += 1;
+        current += ch;
       }
-    } else if (ch === ',' && !inQuotes) {
-      result.push(current.trim());
+    } else if (ch === '"') {
+      inQuotes = true;
+    } else if (ch === ',') {
+      cols.push(cleanField(current));
+      current = '';
+    } else if (ch === '\r' || ch === '\n') {
+      if (ch === '\r' && input[i + 1] === '\n') {
+        i += 1;
+      }
+      cols.push(cleanField(current));
+      if (cols.some((c) => c.length > 0)) {
+        records.push({ rowNumber: recordStartLine, cols });
+      }
+      logicalLineNumber += 1;
+      recordStartLine = logicalLineNumber;
+      cols = [];
       current = '';
     } else {
       current += ch;
     }
   }
-  result.push(current.trim());
-  return result;
+
+  if (current.length > 0 || cols.length > 0) {
+    cols.push(cleanField(current));
+    if (cols.some((c) => c.length > 0)) {
+      records.push({ rowNumber: recordStartLine, cols });
+    }
+  }
+
+  return records;
 }
 
 export function extractRawSalaryRowsFromCsv(csvText: string): RawSalaryInputRow[] {
-  const lines = csvText
-    .replace(/^\uFEFF/, '')
-    .replace(/\r\n/g, '\n')
-    .replace(/\r/g, '\n')
-    .split('\n')
-    .filter((l) => l.trim().length > 0);
-
-  if (lines.length < 2) {
+  const records = parseCsvMatrixRfc4180(csvText);
+  if (records.length < 2) {
     return [];
   }
 
-  const matrix = lines.map((line) => splitCsvLine(line));
+  const matrix = records.map((r) => r.cols);
   const headerIdx = detectSalaryHeaderRowIndex(matrix);
   const headers = matrix[headerIdx] || [];
   const rawRows: RawSalaryInputRow[] = [];
-  for (let i = headerIdx + 1; i < matrix.length; i += 1) {
-    const cols = matrix[i];
+  for (let i = headerIdx + 1; i < records.length; i += 1) {
+    const { rowNumber, cols } = records[i];
     const cells: Record<string, unknown> = {};
     const maxCols = Math.max(headers.length, cols.length);
     for (let idx = 0; idx < maxCols; idx += 1) {
@@ -1615,7 +1679,7 @@ export function extractRawSalaryRowsFromCsv(csvText: string): RawSalaryInputRow[
       const key = h || `col_${idx + 1}`;
       cells[key] = cols[idx] ?? '';
     }
-    rawRows.push({ rowNumber: i + 1, cells });
+    rawRows.push({ rowNumber, cells });
   }
   return rawRows;
 }
@@ -1905,6 +1969,145 @@ export function buildSalarySlipCsvTemplate(
   });
 
   return [headers.map(esc).join(','), ...lines].join('\n');
+}
+
+/**
+ * Generates a ready-to-fill CSV template in the exact 48-column House of Muktai
+ * monthly payroll register format (matching WORKING_NOV_2026 headings 1-to-1).
+ */
+export function buildOfficial48ColPayrollTemplate(
+  employees: Employee[],
+  monthKey: string,
+  prefill?: SalarySlipTemplatePrefill,
+): string {
+  const days = getDaysInMonth(monthKey);
+  const headers48 = [
+    'EMP ID',
+    'SELL ID',
+    'EMPLOYEE NAME',
+    'BRANCH',
+    'GENDER',
+    'DEPARTMENT',
+    'UAN NO',
+    'ESIC NO',
+    'MOBILE NO',
+    'DOJ',
+    'CATEGORY',
+    'SALARY',
+    'MONTHS DAY',
+    'PRESENT DAYS',
+    'W/O',
+    'TOTAL DAYS',
+    'OT DAYS',
+    'Monthly Gross',
+    'BASIC',
+    'DA',
+    'HRA',
+    'ATTENDANCE ALLOW',
+    'WASHING ALLOW',
+    'CONVEYANCE ALLOW',
+    'MEDICAL ALLOW',
+    'LTA ALLOW',
+    'COMM. EXPENSE',
+    'HEALTH CLUB ALLOW',
+    'ADVOCH ALLOW',
+    'TRAVALLING ALLOWANCE',
+    'SALES COMMISION',
+    'INSENTIVE',
+    'OT',
+    'ARREARS',
+    'EARN GROSS',
+    'PF',
+    'ESIC',
+    'PT',
+    'LWF',
+    'Advance',
+    'TDS',
+    'Penalty',
+    'Insurance',
+    'Total Deduction',
+    'NET PAY',
+    'BANK AC NO.',
+    'IFSC CODE',
+    'OTHER',
+  ];
+
+  const esc = (v: string | number | undefined) => {
+    const s = String(v ?? '');
+    return /[",\r\n]/.test(s) ? `"${s.replace(/"/g, '""')}"` : s;
+  };
+
+  const formatRupeesCell = (paise?: number): string | number => {
+    if (!paise || paise <= 0) return 0;
+    const rupees = paise / 100;
+    return Number.isInteger(rupees) ? rupees : Number(rupees.toFixed(2));
+  };
+
+  const activeSorted = [...employees]
+    .filter((e) => e.status === 'ACTIVE')
+    .sort((a, b) => a.branchName.localeCompare(b.branchName) || a.fullName.localeCompare(b.fullName));
+
+  const lines = activeSorted.map((emp) => {
+    const empKey = emp.employeeId.trim().toUpperCase();
+    const prefillInc = prefill?.incentivePaiseByEmp?.[empKey] ?? 0;
+    const prefillAdv = prefill?.advanceRecoveryPaiseByEmp?.[empKey] ?? 0;
+    const monthlyGrossRate = formatRupeesCell(emp.monthlyGrossSalaryPaise);
+    const presentDefault = Math.max(0, days - 4);
+    const modeDefault = emp.bankIfsc?.toUpperCase().startsWith('SBIN') ? 'DCR' : 'NEFT';
+
+    return [
+      esc(emp.employeeId),
+      esc(emp.saleId || ''),
+      esc(emp.fullName),
+      esc(emp.branchName),
+      esc(emp.gender || ''),
+      esc(emp.departmentName || ''),
+      esc(emp.uanNumber || ''),
+      esc(emp.esicNumber || ''),
+      esc(emp.phone || ''),
+      esc(emp.dateOfJoining || ''),
+      esc(emp.category || 'ONROLL'),
+      esc(monthlyGrossRate),
+      esc(days),
+      esc(presentDefault),
+      esc(4),
+      esc(days),
+      esc(0),
+      esc(monthlyGrossRate),
+      esc(0), // BASIC
+      esc(0), // DA
+      esc(0), // HRA
+      esc(0), // ATTENDANCE ALLOW
+      esc(0), // WASHING ALLOW
+      esc(0), // CONVEYANCE ALLOW
+      esc(0), // MEDICAL ALLOW
+      esc(0), // LTA ALLOW
+      esc(0), // COMM. EXPENSE
+      esc(0), // HEALTH CLUB ALLOW
+      esc(0), // ADVOCH ALLOW
+      esc(0), // TRAVALLING ALLOWANCE
+      esc(formatRupeesCell(prefillInc)), // SALES COMMISION
+      esc(0), // INSENTIVE
+      esc(0), // OT
+      esc(0), // ARREARS
+      esc(formatRupeesCell(prefillInc)), // EARN GROSS
+      esc(0), // PF
+      esc(0), // ESIC
+      esc(0), // PT
+      esc(0), // LWF
+      esc(formatRupeesCell(prefillAdv)), // Advance
+      esc(0), // TDS
+      esc(0), // Penalty
+      esc(0), // Insurance
+      esc(formatRupeesCell(prefillAdv)), // Total Deduction
+      esc(Math.max(0, Number(formatRupeesCell(prefillInc)) - Number(formatRupeesCell(prefillAdv)))), // NET PAY
+      esc(emp.bankAccountMasked || ''),
+      esc(emp.bankIfsc || ''),
+      esc(modeDefault),
+    ].join(',');
+  });
+
+  return [headers48.map(esc).join(','), ...lines].join('\n');
 }
 
 /**

@@ -108,6 +108,7 @@ import { BirthdayWishingCardModal } from '../common/BirthdayWishingCardModal';
 import { AnimatedCounter, PageTransition, WorkspaceSkeleton } from '../common/MotionPrimitives';
 import { OfflineIndicator } from '../common/OfflineIndicator';
 import { PWAInstallButton } from '../common/PWAInstallButton';
+import { ToastStack, useToastQueue } from '../common/ToastStack';
 import { BranchManagerFloorView } from './BranchManagerFloorView';
 import { DepartmentLeaderboardCard } from './DepartmentLeaderboardCard';
 import { EmployeeSettingsTab } from './EmployeeSettingsTab';
@@ -286,10 +287,15 @@ export function EmployeePortal() {
   const [pwdMessage, setPwdMessage] = useState<{ type: 'ok' | 'err'; text: string } | null>(null);
   const [authPasswordAlreadyUpdated, setAuthPasswordAlreadyUpdated] = useState(false);
   const [justUnlockedPortal, setJustUnlockedPortal] = useState(false);
+  const { toasts, pushToast, dismissToast } = useToastQueue();
 
   const toggleLang = (next: AppLang) => {
     setLang(next);
     saveLang(next);
+    pushToast(next === 'mr' ? 'मराठी भाषा सुरू झाली' : 'Switched to English', {
+      tone: 'info',
+      durationMs: 2200,
+    });
   };
 
   const requiresFirstLoginPasswordChange = Boolean(employeeProfile?.mustChangePassword);
@@ -1052,8 +1058,8 @@ export function EmployeePortal() {
   if (!employeeLoginGate.allowed) {
     const isDeactivated = employeeLoginGate.code === 'ACCOUNT_DEACTIVATED';
     return (
-      <div className="min-h-screen bg-[#F5F7FA] flex items-center justify-center p-5">
-        <div className="max-w-md w-full bg-white border border-slate-200/90 rounded-2xl overflow-hidden shadow-xs">
+      <div className="min-h-screen bg-[#F8FAFC] flex items-center justify-center p-5">
+        <div className="max-w-md w-full bg-white border border-slate-200 rounded-2xl overflow-hidden shadow-sm">
           <div className="h-1 w-full bg-red-600" />
           <div className="p-7 text-center space-y-4">
             <div className="w-12 h-12 rounded-xl bg-red-50 text-red-700 flex items-center justify-center mx-auto">
@@ -1086,9 +1092,9 @@ export function EmployeePortal() {
   // Strict Mandatory First-Login Password Setup Gate
   if (requiresFirstLoginPasswordChange && employeeProfile) {
     return (
-      <div className="min-h-[100dvh] w-full overflow-x-hidden bg-[#F5F7FA] flex flex-col">
+      <div className="min-h-[100dvh] w-full overflow-x-hidden bg-[#F8FAFC] flex flex-col">
         <div className="h-1 w-full bg-gradient-to-r from-[#0F1F3D] via-[#1E3A5F] to-[#B8923A]" />
-        <header className="sticky top-0 z-30 h-14 bg-white/95 backdrop-blur-md border-b border-slate-200/90">
+        <header className="sticky top-0 z-30 h-14 bg-white/95 backdrop-blur-md border-b border-slate-200">
           <div className="max-w-md mx-auto px-3.5 h-full flex items-center justify-between gap-2">
             <div className="flex items-center gap-2.5 min-w-0">
               <BrandLogo size="xs" />
@@ -1353,29 +1359,30 @@ export function EmployeePortal() {
   ];
 
   return (
-    <div className="min-h-[100dvh] w-full overflow-x-hidden bg-[#F5F7FA] pb-[calc(76px+env(safe-area-inset-bottom))] lg:pb-10">
+    <div className="min-h-[100dvh] w-full overflow-x-hidden bg-[#F8FAFC] pb-[calc(80px+env(safe-area-inset-bottom))] lg:pb-12">
       <div className="h-1 w-full bg-gradient-to-r from-[#0F1F3D] via-[#1E3A5F] to-[#B8923A]" />
 
-      {/* Compact Sticky Mobile App Bar (56px) */}
-      <header className="sticky top-0 z-30 h-14 bg-white/95 backdrop-blur-md border-b border-slate-200/90">
-        <div className="max-w-5xl mx-auto px-3.5 sm:px-6 h-full flex items-center justify-between gap-2">
-          <div className="flex items-center gap-2 min-w-0">
+      {/* Compact Sticky Mobile App Bar */}
+      <header className="sticky top-0 z-30 h-15 bg-white/95 backdrop-blur-md border-b border-slate-200">
+        <div className="max-w-5xl mx-auto px-4 sm:px-6 h-full flex items-center justify-between gap-3">
+          <div className="flex items-center gap-2.5 min-w-0">
             <BrandLogo size="xs" />
             <span className="text-sm font-bold tracking-tight text-[#0F1F3D] truncate">
               {t.brand}
             </span>
           </div>
 
-          <nav className="hidden lg:flex items-center gap-6 text-sm font-medium">
+          <nav className="hidden lg:flex items-center gap-1 text-sm font-medium">
             {desktopTabs.map(([tab, label]) => (
               <button
                 key={tab}
                 type="button"
                 onClick={() => setActiveTab(tab)}
-                className={`py-1.5 transition-colors whitespace-nowrap cursor-pointer ${
+                aria-current={activeTab === tab ? 'page' : undefined}
+                className={`h-9 px-3.5 rounded-lg transition-colors whitespace-nowrap cursor-pointer ${
                   activeTab === tab
-                    ? 'text-[#0F1F3D] border-b-2 border-[#B8923A] font-semibold'
-                    : 'text-slate-600 hover:text-[#0F1F3D]'
+                    ? 'bg-[#0F1F3D] text-white font-semibold shadow-2xs'
+                    : 'text-slate-600 hover:text-[#0F1F3D] hover:bg-slate-100/80'
                 }`}
               >
                 {label}
@@ -1384,13 +1391,18 @@ export function EmployeePortal() {
           </nav>
 
           {/* Compact Header Action Tray */}
-          <div className="inline-flex items-center gap-1 p-1 rounded-xl bg-slate-100/90 border border-slate-200/80 shrink-0">
-            <div role="group" aria-label="Language switch" className="inline-flex text-[11px]">
+          <div className="inline-flex items-center gap-1.5 shrink-0">
+            <div
+              role="group"
+              aria-label="Language switch"
+              className="inline-flex p-0.5 rounded-lg bg-slate-100 border border-slate-200 text-[11px]"
+            >
               <button
                 type="button"
                 onClick={() => toggleLang('en')}
-                className={`h-7 px-2 rounded-lg font-semibold cursor-pointer transition-colors ${
-                  lang === 'en' ? 'bg-[#0F1F3D] text-white shadow-xs' : 'text-slate-600'
+                title="Switch to English"
+                className={`h-7 px-2.5 rounded-md font-semibold cursor-pointer transition-colors ${
+                  lang === 'en' ? 'bg-[#0F1F3D] text-white shadow-2xs' : 'text-slate-600 hover:text-[#0F1F3D]'
                 }`}
               >
                 EN
@@ -1398,8 +1410,9 @@ export function EmployeePortal() {
               <button
                 type="button"
                 onClick={() => toggleLang('mr')}
-                className={`h-7 px-2 rounded-lg font-semibold cursor-pointer transition-colors ${
-                  lang === 'mr' ? 'bg-[#0F1F3D] text-white shadow-xs' : 'text-slate-600'
+                title="मराठी भाषेत बदला"
+                className={`h-7 px-2.5 rounded-md font-semibold cursor-pointer transition-colors ${
+                  lang === 'mr' ? 'bg-[#0F1F3D] text-white shadow-2xs' : 'text-slate-600 hover:text-[#0F1F3D]'
                 }`}
               >
                 मराठी
@@ -1410,7 +1423,8 @@ export function EmployeePortal() {
               type="button"
               onClick={logout}
               aria-label={t.signOut}
-              className="h-7 px-2 rounded-lg bg-white border border-slate-200/80 text-xs font-medium text-slate-600 hover:text-[#0F1F3D] inline-flex items-center justify-center gap-1 whitespace-nowrap cursor-pointer"
+              title={t.signOut}
+              className="h-8 px-2.5 rounded-lg bg-white hover:bg-slate-50 border border-slate-200 hover:border-slate-300 text-xs font-semibold text-slate-700 hover:text-[#0F1F3D] inline-flex items-center justify-center gap-1.5 whitespace-nowrap cursor-pointer transition-colors"
             >
               <LogOut className="w-3.5 h-3.5" />
               <span className="hidden sm:inline">{t.signOut}</span>
@@ -1419,12 +1433,12 @@ export function EmployeePortal() {
         </div>
       </header>
 
-      <main className="max-w-5xl mx-auto px-3.5 sm:px-6 py-4 sm:py-6 space-y-4 sm:space-y-5">
+      <main className="max-w-5xl mx-auto px-4 sm:px-6 py-5 sm:py-7 space-y-5 sm:space-y-6">
         {justUnlockedPortal && (
-          <div className="p-3.5 sm:p-4 rounded-2xl bg-emerald-50 border border-emerald-200 flex items-center justify-between gap-3 text-xs sm:text-sm text-emerald-900">
+          <div className="p-4 rounded-xl bg-emerald-50 border border-emerald-200 flex items-center justify-between gap-3 text-xs sm:text-sm text-emerald-900">
             <div className="flex items-center gap-2.5 min-w-0">
               <ShieldCheck className="w-4 h-4 text-emerald-700 shrink-0" />
-              <span className="leading-snug">
+              <span className="leading-relaxed">
                 {isMr
                   ? 'तुमचा वैयक्तिक पासवर्ड यशस्वीरित्या सेव्ह झाला आहे. आता तुम्ही तुमचे सर्व इन्सेंटिव्ह रेकॉर्ड्स पाहू शकता.'
                   : 'Your personal password has been saved. Welcome to your House of Muktai Incentive App!'}
@@ -1433,7 +1447,7 @@ export function EmployeePortal() {
             <button
               type="button"
               onClick={() => setJustUnlockedPortal(false)}
-              className="min-h-[36px] px-2.5 rounded-lg text-xs font-semibold text-emerald-800 hover:bg-emerald-100 shrink-0 cursor-pointer"
+              className="min-h-[36px] px-3 rounded-lg text-xs font-semibold text-emerald-800 hover:bg-emerald-100 shrink-0 cursor-pointer"
             >
               OK
             </button>
@@ -1443,13 +1457,13 @@ export function EmployeePortal() {
         {actionError && (
           <div
             role="alert"
-            className="p-3 rounded-xl bg-red-50 border border-red-200 flex items-center justify-between gap-3 text-xs text-red-800"
+            className="p-3.5 rounded-xl bg-red-50 border border-red-200 flex items-center justify-between gap-3 text-xs sm:text-sm text-red-800"
           >
             <span>{actionError}</span>
             <button
               type="button"
               onClick={() => setActionError(null)}
-              className="px-2 py-1 rounded text-red-900 font-semibold hover:bg-red-100 cursor-pointer"
+              className="px-2.5 py-1 rounded-md text-red-900 font-semibold hover:bg-red-100 cursor-pointer"
             >
               OK
             </button>
@@ -1457,9 +1471,9 @@ export function EmployeePortal() {
         )}
 
         {/* Executive Employee Identity Card */}
-        <section className="bg-white border border-slate-200/90 rounded-2xl p-4 flex items-center justify-between gap-3 shadow-2xs">
-          <div className="flex items-center gap-3 min-w-0">
-            <div className="w-11 h-11 rounded-xl bg-[#0F1F3D] border border-[#B8923A]/40 text-[#DFC27D] font-bold text-sm flex items-center justify-center overflow-hidden shrink-0 shadow-2xs">
+        <section className="bg-white border border-slate-200 rounded-2xl p-4 sm:p-5 flex items-center justify-between gap-3 shadow-2xs">
+          <div className="flex items-center gap-3.5 min-w-0">
+            <div className="w-12 h-12 rounded-xl bg-[#0F1F3D] border border-[#B8923A]/40 text-[#DFC27D] font-bold text-sm flex items-center justify-center overflow-hidden shrink-0 shadow-2xs">
               {employeeProfile?.photoDataUrl ? (
                 <img
                   src={employeeProfile.photoDataUrl}
@@ -1471,7 +1485,7 @@ export function EmployeePortal() {
               )}
             </div>
             <div className="min-w-0">
-              <h1 className="text-base sm:text-lg font-bold text-[#0F1F3D] truncate leading-tight">
+              <h1 className="text-base sm:text-lg font-bold text-[#0F1F3D] truncate leading-snug">
                 {employeeProfile!.fullName}
               </h1>
               <p className="text-xs text-slate-500 mt-0.5 truncate">
@@ -2940,6 +2954,7 @@ export function EmployeePortal() {
           }, 120);
         }}
       />
+      <ToastStack toasts={toasts} onDismiss={dismissToast} />
       <OfflineIndicator />
     </div>
   );

@@ -49,13 +49,25 @@ const ALLOWED_ELEVENLABS_MODELS: readonly ElevenLabsModelId[] = [
 export const ELEVENLABS_STREAM_OUTPUT_FORMAT = 'mp3_22050_32';
 export const ELEVENLABS_OPTIMIZE_STREAMING_LATENCY = 3;
 
-export type VoiceTtsProvider = 'sarvam' | 'elevenlabs';
+export type VoiceTtsProvider = 'minimax' | 'sarvam' | 'elevenlabs';
+export type MiniMaxHealthStatus =
+  | 'ready'
+  | 'missing_key'
+  | 'missing_voice_id'
+  | 'auth_rejected'
+  | 'quota_cooldown'
+  | 'voice_error';
 export type SarvamHealthStatus =
   | 'ready'
   | 'missing_key'
   | 'auth_rejected'
   | 'quota_cooldown'
   | 'voice_error';
+
+export const MINIMAX_DEFAULT_API_BASE_URL = 'https://api.minimax.io';
+export const DEFAULT_MINIMAX_MODEL_ID = 'speech-2.8-turbo';
+export const MINIMAX_FALLBACK_MODEL_ID = 'speech-02-turbo';
+const MINIMAX_TTS_TIMEOUT_MS = 9_000;
 
 export const SARVAM_TTS_ENDPOINT = 'https://api.sarvam.ai/text-to-speech';
 export const DEFAULT_SARVAM_MODEL_ID = 'bulbul:v3';
@@ -64,6 +76,13 @@ export const SARVAM_TARGET_LANGUAGE_CODE = 'mr-IN';
 export const SARVAM_DEFAULT_PACE = 1.0;
 
 type CachedSpeechBufferEntry =
+  | {
+      provider: 'minimax';
+      mimeType: string;
+      buffer: Buffer;
+      modelUsed: string;
+      voiceId: string;
+    }
   | {
       provider: 'elevenlabs';
       mimeType: string;
@@ -90,6 +109,9 @@ let sarvamCooldownUntil = 0;
 let invalidSarvamKeyCached = '';
 let sarvamLearnedLegacyInputs = false;
 let sarvamLearnedSpeakerOverride = '';
+let miniMaxCooldownUntil = 0;
+let invalidMiniMaxKeyCached = '';
+let miniMaxSkipLanguageBoost = false;
 const ttsAudioCache = new Map<string, CachedSpeechBufferEntry>();
 const MAX_TTS_CACHE_ITEMS = 120;
 
@@ -379,6 +401,150 @@ export function getSarvamErrorMessageMr(reason: SarvamHealthStatus): string {
   }
 }
 
+export function resetMiniMaxRuntimeStateForTest(): void {
+  miniMaxCooldownUntil = 0;
+  invalidMiniMaxKeyCached = '';
+  miniMaxSkipLanguageBoost = false;
+  ttsAudioCache.clear();
+}
+
+export function sanitizeMiniMaxVoiceId(raw: string | undefined): string {
+  const trimmed = (raw || '').trim();
+  // MiniMax custom/system voice IDs can contain letters, digits, underscores, hyphens, spaces, and parentheses
+  if (trimmed && trimmed.length >= 2 && trimmed.length <= 128 && !/[\r\n]/.test(trimmed)) {
+    return trimmed;
+  }
+  return '';
+}
+
+export function resolveMiniMaxConfig(env: NodeJS.ProcessEnv = process.env): {
+  apiKey: string;
+  voiceId: string;
+  modelId: string;
+  groupId: string;
+  apiBaseUrl: string;
+  status: MiniMaxHealthStatus;
+} {
+  const apiKey = (env.MINIMAX_API_KEY || '').trim();
+  const voiceId = sanitizeMiniMaxVoiceId(env.MINIMAX_VOICE_ID);
+  const modelId = (env.MINIMAX_MODEL_ID || '').trim() || DEFAULT_MINIMAX_MODEL_ID;
+  const groupId = (env.MINIMAX_GROUP_ID || '').trim();
+  const rawBase = (env.MINIMAX_API_BASE_URL || '').trim().replace(/\/+$/, '');
+  const apiBaseUrl =
+    rawBase && /^https:\/\/[a-zA-Z0-9.-]+$/i.test(rawBase)
+      ? rawBase
+      : MINIMAX_DEFAULT_API_BASE_URL;
+
+  let status: MiniMaxHealthStatus = 'ready';
+  if (!apiKey) {
+    status = 'missing_key';
+  } else if (!voiceId) {
+    status = 'missing_voice_id';
+  } else if (apiKey === invalidMiniMaxKeyCached) {
+    status = 'auth_rejected';
+  } else if (Date.now() < miniMaxCooldownUntil) {
+    status = 'quota_cooldown';
+  }
+
+  return {
+    apiKey,
+    voiceId,
+    modelId,
+    groupId,
+    apiBaseUrl,
+    status,
+  };
+}
+
+export function buildMiniMaxTtsUrl(apiBaseUrl: string, groupId?: string): string {
+  const cleanBase = (apiBaseUrl || MINIMAX_DEFAULT_API_BASE_URL).trim().replace(/\/+$/, '');
+  const cleanGroup = (groupId || '').trim();
+  return cleanGroup
+    ? `${cleanBase}/v1/t2a_v2?GroupId=${encodeURIComponent(cleanGroup)}`
+    : `${cleanBase}/v1/t2a_v2`;
+}
+
+export function buildMiniMaxRequestPayload(params: {
+  text: string;
+  voiceId: string;
+  modelId?: string;
+  includeLanguageBoost?: boolean;
+}): Record<string, unknown> {
+  const model = (params.modelId || DEFAULT_MINIMAX_MODEL_ID).trim() || DEFAULT_MINIMAX_MODEL_ID;
+  const payload: Record<string, unknown> = {
+    model,
+    text: params.text,
+    stream: false,
+    output_format: 'hex',
+    voice_setting: {
+      voice_id: params.voiceId,
+      speed: 1.0,
+      vol: 1.0,
+      pitch: 0,
+    },
+    audio_setting: {
+      sample_rate: 32000,
+      bitrate: 128000,
+      format: 'mp3',
+      channel: 1,
+    },
+  };
+  if (params.includeLanguageBoost !== false) {
+    payload.language_boost = 'Marathi';
+  }
+  return payload;
+}
+
+export function classifyMiniMaxError(
+  httpStatus: number,
+  baseRespCode: number | undefined,
+  rawMessage: string,
+): MiniMaxHealthStatus {
+  const lower = (rawMessage || '').toLowerCase();
+  if (
+    httpStatus === 401 ||
+    httpStatus === 403 ||
+    baseRespCode === 1004 ||
+    baseRespCode === 2049 ||
+    lower.includes('invalid api key') ||
+    lower.includes('login fail') ||
+    lower.includes('unauthorized') ||
+    lower.includes('secret key')
+  ) {
+    return 'auth_rejected';
+  }
+  if (
+    httpStatus === 429 ||
+    httpStatus === 402 ||
+    baseRespCode === 1008 ||
+    baseRespCode === 1002 ||
+    baseRespCode === 2056 ||
+    lower.includes('insufficient balance') ||
+    lower.includes('quota') ||
+    lower.includes('rate limit') ||
+    lower.includes('rpm') ||
+    lower.includes('credit')
+  ) {
+    return 'quota_cooldown';
+  }
+  return 'voice_error';
+}
+
+export function getMiniMaxErrorMessageMr(reason: MiniMaxHealthStatus): string {
+  switch (reason) {
+    case 'missing_key':
+      return 'MiniMax API Key सेट केलेली नाही. कृपया Render Environment Variables मध्ये MINIMAX_API_KEY अ‍ॅड करा.';
+    case 'missing_voice_id':
+      return 'MiniMax Voice ID सेट केलेला नाही. कृपया Render Environment Variables मध्ये MINIMAX_VOICE_ID अ‍ॅड करा.';
+    case 'auth_rejected':
+      return 'MiniMax ने ही API Key नाकारली आहे. कृपया platform.minimax.io मधील वैध MINIMAX_API_KEY (आणि गरज असल्यास MINIMAX_GROUP_ID) तपासा.';
+    case 'quota_cooldown':
+      return 'MiniMax अकाउंटचा बॅलन्स किंवा रेट-लिमिट मर्यादा संपली आहे. कृपया MiniMax बॅलन्स तपासा किंवा थोड्या वेळाने पुन्हा प्रयत्न करा.';
+    default:
+      return 'MiniMax आवाज सध्या उपलब्ध नाही. कृपया Voice ID आणि कनेक्शन तपासून पुन्हा प्रयत्न करा.';
+  }
+}
+
 function sleep(ms: number): Promise<void> {
   return new Promise((resolve) => setTimeout(resolve, ms));
 }
@@ -424,6 +590,11 @@ export interface VoiceCapabilitiesStatus {
   geminiConfigured: boolean;
   defaultProvider: VoiceTtsProvider;
   availableProviders: VoiceTtsProvider[];
+  miniMaxConfigured: boolean;
+  miniMaxStatus: MiniMaxHealthStatus;
+  miniMaxVoiceId: string;
+  miniMaxModelId: string;
+  miniMaxStatusMessageMr?: string;
   sarvamConfigured: boolean;
   sarvamStatus: SarvamHealthStatus;
   sarvamModelId: string;
@@ -441,14 +612,30 @@ export interface VoiceCapabilitiesStatus {
 
 export function getVoiceCapabilitiesStatus(): VoiceCapabilitiesStatus {
   const geminiConfigured = Boolean((process.env.GEMINI_API_KEY || '').trim());
+  const miniMax = resolveMiniMaxConfig(process.env);
   const sarvam = resolveSarvamConfig(process.env);
   const el = resolveElevenLabsConfig(process.env);
+  const miniMaxConfigured = miniMax.status === 'ready';
   const sarvamConfigured = sarvam.status === 'ready';
   const elevenLabsConfigured = el.status === 'ready';
+  const defaultProvider: VoiceTtsProvider = miniMaxConfigured ? 'minimax' : 'sarvam';
+  const ttsPrimaryProvider: VoiceTtsProvider = miniMaxConfigured
+    ? 'minimax'
+    : sarvamConfigured
+      ? 'sarvam'
+      : 'elevenlabs';
+
   return {
     geminiConfigured,
-    defaultProvider: 'sarvam',
-    availableProviders: ['sarvam', 'elevenlabs'],
+    defaultProvider,
+    availableProviders: ['minimax', 'sarvam', 'elevenlabs'],
+    miniMaxConfigured,
+    miniMaxStatus: miniMax.status,
+    miniMaxVoiceId: miniMax.voiceId,
+    miniMaxModelId: miniMax.modelId,
+    ...(miniMax.status !== 'ready'
+      ? { miniMaxStatusMessageMr: getMiniMaxErrorMessageMr(miniMax.status) }
+      : {}),
     sarvamConfigured,
     sarvamStatus: sarvam.status,
     sarvamModelId: sarvam.modelId,
@@ -463,7 +650,7 @@ export function getVoiceCapabilitiesStatus(): VoiceCapabilitiesStatus {
     elevenLabsVoiceIdCustom: el.voiceIdIsCustom,
     elevenLabsModelId: el.primaryModelId,
     ...(el.status !== 'ready' ? { statusMessageMr: getElevenLabsErrorMessageMr(el.status) } : {}),
-    ttsPrimaryProvider: sarvamConfigured ? 'sarvam' : 'elevenlabs',
+    ttsPrimaryProvider,
   };
 }
 
@@ -1028,6 +1215,15 @@ export async function synthesizeMarathiSpeech(
   throw new ElevenLabsSpeechError('voice_error', getElevenLabsErrorMessageMr('voice_error'));
 }
 
+export class MiniMaxSpeechError extends Error {
+  readonly reason: MiniMaxHealthStatus;
+  constructor(reason: MiniMaxHealthStatus, message: string) {
+    super(message);
+    this.name = 'MiniMaxSpeechError';
+    this.reason = reason;
+  }
+}
+
 export class SarvamSpeechError extends Error {
   readonly reason: SarvamHealthStatus;
   constructor(reason: SarvamHealthStatus, message: string) {
@@ -1039,17 +1235,20 @@ export class SarvamSpeechError extends Error {
 
 export class DualTtsUnavailableError extends Error {
   readonly requestedProvider: VoiceTtsProvider;
+  readonly miniMaxStatus: MiniMaxHealthStatus;
   readonly sarvamStatus: SarvamHealthStatus;
   readonly elevenLabsStatus: ElevenLabsFallbackReason;
   constructor(params: {
     message: string;
     requestedProvider: VoiceTtsProvider;
+    miniMaxStatus?: MiniMaxHealthStatus;
     sarvamStatus: SarvamHealthStatus;
     elevenLabsStatus: ElevenLabsFallbackReason;
   }) {
     super(params.message);
     this.name = 'DualTtsUnavailableError';
     this.requestedProvider = params.requestedProvider;
+    this.miniMaxStatus = params.miniMaxStatus ?? resolveMiniMaxConfig(process.env).status;
     this.sarvamStatus = params.sarvamStatus;
     this.elevenLabsStatus = params.elevenLabsStatus;
   }
@@ -1290,28 +1489,303 @@ export async function openSarvamSpeechBuffer(
   };
 }
 
+function buildMiniMaxCacheKey(
+  miniMaxConfig: ReturnType<typeof resolveMiniMaxConfig>,
+  cleanText: string,
+): string {
+  return `minimax::${miniMaxConfig.voiceId}::${miniMaxConfig.modelId}::${cleanText}`;
+}
+
+export function decodeMiniMaxAudioHexToBuffer(audioStr: string): Buffer {
+  const trimmed = (audioStr || '').trim();
+  if (!trimmed) return Buffer.alloc(0);
+  // MiniMax t2a_v2 returns hex-encoded MP3 bytes by default when output_format is "hex"
+  if (trimmed.length % 2 === 0 && /^[0-9a-fA-F]+$/.test(trimmed)) {
+    return Buffer.from(trimmed, 'hex');
+  }
+  // Fallback if an upstream gateway returned base64
+  return Buffer.from(trimmed, 'base64');
+}
+
+async function callMiniMaxTtsHttp(params: {
+  url: string;
+  apiKey: string;
+  payload: Record<string, unknown>;
+  timeoutMs: number;
+}): Promise<{
+  ok: boolean;
+  httpStatus: number;
+  baseRespCode?: number;
+  audioBuffer?: Buffer;
+  rawError?: string;
+}> {
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), params.timeoutMs);
+  try {
+    const resp = await fetch(params.url, {
+      method: 'POST',
+      headers: {
+        Authorization: `Bearer ${params.apiKey}`,
+        'Content-Type': 'application/json',
+        Accept: 'application/json',
+      },
+      body: JSON.stringify(params.payload),
+      signal: controller.signal,
+    });
+
+    const contentType = (resp.headers.get('content-type') || '').toLowerCase();
+    if (!resp.ok) {
+      const errBody = await resp.text().catch(() => '');
+      let parsedCode: number | undefined;
+      try {
+        const parsed = JSON.parse(errBody) as { base_resp?: { status_code?: number } };
+        if (typeof parsed.base_resp?.status_code === 'number') {
+          parsedCode = parsed.base_resp.status_code;
+        }
+      } catch {
+        // non-JSON error body
+      }
+      return { ok: false, httpStatus: resp.status, baseRespCode: parsedCode, rawError: errBody };
+    }
+
+    if (contentType.startsWith('audio/')) {
+      const ab = await resp.arrayBuffer();
+      if (ab.byteLength > 0) {
+        return { ok: true, httpStatus: resp.status, audioBuffer: Buffer.from(ab) };
+      }
+      return { ok: false, httpStatus: 502, rawError: 'Empty audio response from MiniMax' };
+    }
+
+    const json = (await resp.json().catch(() => ({}))) as {
+      data?: { audio?: unknown; status?: number };
+      base_resp?: { status_code?: number; status_msg?: string };
+    };
+
+    const statusCode = json.base_resp?.status_code;
+    const statusMsg = json.base_resp?.status_msg || '';
+    if (typeof statusCode === 'number' && statusCode !== 0) {
+      return {
+        ok: false,
+        httpStatus: resp.status,
+        baseRespCode: statusCode,
+        rawError: statusMsg || `MiniMax error code ${statusCode}`,
+      };
+    }
+
+    const rawAudio = typeof json.data?.audio === 'string' ? json.data.audio.trim() : '';
+    if (!rawAudio) {
+      return {
+        ok: false,
+        httpStatus: 502,
+        rawError: statusMsg || 'Missing audio payload in MiniMax response',
+      };
+    }
+
+    // If MiniMax returned a direct audio URL (output_format: "url")
+    if (/^https?:\/\//i.test(rawAudio)) {
+      const audioResp = await fetch(rawAudio, { signal: controller.signal });
+      if (!audioResp.ok) {
+        return { ok: false, httpStatus: audioResp.status, rawError: 'Failed to download MiniMax audio URL' };
+      }
+      const ab = await audioResp.arrayBuffer();
+      if (ab.byteLength === 0) {
+        return { ok: false, httpStatus: 502, rawError: 'Empty MiniMax audio URL response' };
+      }
+      return { ok: true, httpStatus: resp.status, audioBuffer: Buffer.from(ab) };
+    }
+
+    const buf = decodeMiniMaxAudioHexToBuffer(rawAudio);
+    if (buf.byteLength === 0) {
+      return { ok: false, httpStatus: 502, rawError: 'Decoded MiniMax audio buffer is empty' };
+    }
+    return { ok: true, httpStatus: resp.status, audioBuffer: buf };
+  } catch (err) {
+    return {
+      ok: false,
+      httpStatus: 0,
+      rawError: err instanceof Error ? err.message : 'MiniMax request failed',
+    };
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+export async function openMiniMaxSpeechBuffer(
+  text: string,
+  options?: { forceRefresh?: boolean },
+): Promise<{
+  provider: 'minimax';
+  mimeType: string;
+  modelUsed: string;
+  voiceId: string;
+  cacheHit: boolean;
+  buffer: Buffer;
+}> {
+  const cleanText = normalizeTtsCacheText(text);
+  if (!cleanText) {
+    throw new MiniMaxSpeechError('voice_error', 'बोलण्यासाठी मजकूर उपलब्ध नाही.');
+  }
+
+  if (options?.forceRefresh) {
+    miniMaxCooldownUntil = 0;
+    invalidMiniMaxKeyCached = '';
+    miniMaxSkipLanguageBoost = false;
+  }
+
+  const config = resolveMiniMaxConfig(process.env);
+  if (config.status !== 'ready') {
+    throw new MiniMaxSpeechError(config.status, getMiniMaxErrorMessageMr(config.status));
+  }
+
+  const cacheKey = buildMiniMaxCacheKey(config, cleanText);
+  if (!options?.forceRefresh) {
+    const cached = readTtsCache(cacheKey);
+    if (cached && cached.provider === 'minimax') {
+      return {
+        provider: 'minimax',
+        mimeType: cached.mimeType,
+        modelUsed: cached.modelUsed,
+        voiceId: cached.voiceId,
+        cacheHit: true,
+        buffer: cached.buffer,
+      };
+    }
+  }
+
+  const url = buildMiniMaxTtsUrl(config.apiBaseUrl, config.groupId);
+  let usedModel = config.modelId;
+
+  let attempt = await callMiniMaxTtsHttp({
+    url,
+    apiKey: config.apiKey,
+    payload: buildMiniMaxRequestPayload({
+      text: cleanText,
+      voiceId: config.voiceId,
+      modelId: usedModel,
+      includeLanguageBoost: !miniMaxSkipLanguageBoost,
+    }),
+    timeoutMs: MINIMAX_TTS_TIMEOUT_MS,
+  });
+
+  // Compatibility retry if language_boost or a newer model alias is rejected by the user's MiniMax tier
+  if (!attempt.ok) {
+    const errKindFirst = classifyMiniMaxError(
+      attempt.httpStatus,
+      attempt.baseRespCode,
+      attempt.rawError || '',
+    );
+    if (errKindFirst === 'voice_error') {
+      const lowerErr = (attempt.rawError || '').toLowerCase();
+      const rejectLanguageBoost =
+        !miniMaxSkipLanguageBoost &&
+        (lowerErr.includes('language_boost') || lowerErr.includes('language') || attempt.baseRespCode === 2013);
+      const rejectModel =
+        usedModel !== MINIMAX_FALLBACK_MODEL_ID &&
+        (lowerErr.includes('model') || lowerErr.includes('invalid param') || attempt.baseRespCode === 2013);
+
+      if (rejectLanguageBoost || rejectModel) {
+        const retryModel = rejectModel ? MINIMAX_FALLBACK_MODEL_ID : usedModel;
+        const retryAttempt = await callMiniMaxTtsHttp({
+          url,
+          apiKey: config.apiKey,
+          payload: buildMiniMaxRequestPayload({
+            text: cleanText,
+            voiceId: config.voiceId,
+            modelId: retryModel,
+            includeLanguageBoost: !rejectLanguageBoost && !miniMaxSkipLanguageBoost,
+          }),
+          timeoutMs: MINIMAX_TTS_TIMEOUT_MS,
+        });
+        if (retryAttempt.ok) {
+          attempt = retryAttempt;
+          usedModel = retryModel;
+          if (rejectLanguageBoost) miniMaxSkipLanguageBoost = true;
+        }
+      }
+    }
+  }
+
+  if (!attempt.ok || !attempt.audioBuffer || attempt.audioBuffer.byteLength === 0) {
+    const errKind = classifyMiniMaxError(
+      attempt.httpStatus,
+      attempt.baseRespCode,
+      attempt.rawError || '',
+    );
+    if (errKind === 'auth_rejected') {
+      invalidMiniMaxKeyCached = config.apiKey;
+    } else if (errKind === 'quota_cooldown') {
+      miniMaxCooldownUntil = Date.now() + 5 * 60_000;
+    }
+    throw new MiniMaxSpeechError(errKind, getMiniMaxErrorMessageMr(errKind));
+  }
+
+  const buffer = attempt.audioBuffer;
+  const detected = detectAudioMimeFromBuffer(buffer);
+  const mimeType = detected === 'audio/wav' ? 'audio/mpeg' : detected;
+  storeTtsCache(cacheKey, {
+    provider: 'minimax',
+    mimeType,
+    buffer,
+    modelUsed: usedModel,
+    voiceId: config.voiceId,
+  });
+
+  return {
+    provider: 'minimax',
+    mimeType,
+    modelUsed: usedModel,
+    voiceId: config.voiceId,
+    cacheHit: false,
+    buffer,
+  };
+}
+
 /**
- * Dual-Engine Marathi TTS with Smart Auto-Fallback (Sarvam AI <-> ElevenLabs).
- * Default provider is "sarvam". If the chosen provider fails (missing key, quota, IP block, or API error),
- * automatically attempts the other engine before returning an error. Never uses browser robotic speech.
+ * Multi-Engine Marathi TTS with Smart Auto-Fallback (MiniMax <-> Sarvam AI <-> ElevenLabs).
+ * Uses the requested engine first. If it fails, automatically attempts any other configured engine
+ * before returning an error. Never uses browser robotic speech.
  */
 export async function openDualProviderSpeechStream(params: {
   text: string;
   provider?: VoiceTtsProvider;
   forceRefresh?: boolean;
 }): Promise<OpenedDualSpeechResult> {
+  const defaultEngine = getVoiceCapabilitiesStatus().defaultProvider;
   const requestedProvider: VoiceTtsProvider =
-    params.provider === 'elevenlabs' ? 'elevenlabs' : 'sarvam';
-  const secondaryProvider: VoiceTtsProvider =
-    requestedProvider === 'sarvam' ? 'elevenlabs' : 'sarvam';
+    params.provider === 'minimax' ||
+    params.provider === 'elevenlabs' ||
+    params.provider === 'sarvam'
+      ? params.provider
+      : defaultEngine;
+
+  const fallbackOrder: VoiceTtsProvider[] = (
+    ['minimax', 'sarvam', 'elevenlabs'] as const
+  ).filter((p) => p !== requestedProvider);
 
   let primaryError: unknown = null;
+  let miniMaxErrStatus: MiniMaxHealthStatus = resolveMiniMaxConfig(process.env).status;
   let sarvamErrStatus: SarvamHealthStatus = resolveSarvamConfig(process.env).status;
-  let elevenLabsErrStatus: ElevenLabsFallbackReason = resolveElevenLabsConfig(process.env).status === 'ready'
-    ? 'voice_error'
-    : (resolveElevenLabsConfig(process.env).status as ElevenLabsFallbackReason);
+  const initialElStatus = resolveElevenLabsConfig(process.env).status;
+  let elevenLabsErrStatus: ElevenLabsFallbackReason =
+    initialElStatus === 'ready' ? 'voice_error' : (initialElStatus as ElevenLabsFallbackReason);
 
   const tryEngine = async (engine: VoiceTtsProvider): Promise<OpenedDualSpeechResult> => {
+    if (engine === 'minimax') {
+      const res = await openMiniMaxSpeechBuffer(params.text, {
+        forceRefresh: params.forceRefresh,
+      });
+      return {
+        provider: 'minimax',
+        requestedProvider,
+        fallbackUsed: engine !== requestedProvider,
+        mimeType: res.mimeType,
+        modelUsed: res.modelUsed,
+        voiceId: res.voiceId,
+        cacheHit: res.cacheHit,
+        buffer: res.buffer,
+      };
+    }
+
     if (engine === 'sarvam') {
       const res = await openSarvamSpeechBuffer(params.text, {
         forceRefresh: params.forceRefresh,
@@ -1349,50 +1823,65 @@ export async function openDualProviderSpeechStream(params: {
     return await tryEngine(requestedProvider);
   } catch (err) {
     primaryError = err;
-    if (err instanceof SarvamSpeechError) {
+    if (err instanceof MiniMaxSpeechError) {
+      miniMaxErrStatus = err.reason;
+    } else if (err instanceof SarvamSpeechError) {
       sarvamErrStatus = err.reason;
     } else if (err instanceof ElevenLabsSpeechError) {
       elevenLabsErrStatus = err.reason;
     }
   }
 
-  // Smart Auto-Fallback to the alternate engine before reporting any error
-  try {
-    const fallbackResult = await tryEngine(secondaryProvider);
-    const primaryReason =
-      primaryError instanceof SarvamSpeechError
-        ? primaryError.reason
-        : primaryError instanceof ElevenLabsSpeechError
+  // Smart Auto-Fallback: try alternate engines in priority order before reporting any error
+  const fallbackErrors: Array<{ provider: VoiceTtsProvider; error: unknown }> = [];
+  for (const backupEngine of fallbackOrder) {
+    try {
+      const fallbackResult = await tryEngine(backupEngine);
+      const primaryReason =
+        primaryError instanceof MiniMaxSpeechError
           ? primaryError.reason
-          : 'voice_error';
-    return {
-      ...fallbackResult,
-      fallbackUsed: true,
-      primaryFailureReason: primaryReason,
-    };
-  } catch (fallbackErr) {
-    if (fallbackErr instanceof SarvamSpeechError) {
-      sarvamErrStatus = fallbackErr.reason;
-    } else if (fallbackErr instanceof ElevenLabsSpeechError) {
-      elevenLabsErrStatus = fallbackErr.reason;
+          : primaryError instanceof SarvamSpeechError
+            ? primaryError.reason
+            : primaryError instanceof ElevenLabsSpeechError
+              ? primaryError.reason
+              : 'voice_error';
+      return {
+        ...fallbackResult,
+        fallbackUsed: true,
+        primaryFailureReason: primaryReason,
+      };
+    } catch (fallbackErr) {
+      fallbackErrors.push({ provider: backupEngine, error: fallbackErr });
+      if (fallbackErr instanceof MiniMaxSpeechError) {
+        miniMaxErrStatus = fallbackErr.reason;
+      } else if (fallbackErr instanceof SarvamSpeechError) {
+        sarvamErrStatus = fallbackErr.reason;
+      } else if (fallbackErr instanceof ElevenLabsSpeechError) {
+        elevenLabsErrStatus = fallbackErr.reason;
+      }
     }
-
-    const primaryDetail =
-      primaryError instanceof Error ? primaryError.message : 'निवडलेले व्हॉइस इंजिन उपलब्ध नाही.';
-    const secondaryDetail =
-      fallbackErr instanceof Error ? fallbackErr.message : 'बॅकअप व्हॉइस इंजिन उपलब्ध नाही.';
-    const combinedMessage =
-      requestedProvider === 'sarvam'
-        ? `Sarvam AI आणि ElevenLabs दोन्ही आवाज सध्या उपलब्ध नाहीत. Sarvam AI: ${primaryDetail} | बॅकअप (ElevenLabs): ${secondaryDetail}`
-        : `ElevenLabs आणि Sarvam AI दोन्ही आवाज सध्या उपलब्ध नाहीत. ElevenLabs: ${primaryDetail} | बॅकअप (Sarvam AI): ${secondaryDetail}`;
-
-    throw new DualTtsUnavailableError({
-      message: combinedMessage,
-      requestedProvider,
-      sarvamStatus: sarvamErrStatus,
-      elevenLabsStatus: elevenLabsErrStatus,
-    });
   }
+
+  const labelOf = (p: VoiceTtsProvider): string =>
+    p === 'minimax' ? 'MiniMax' : p === 'sarvam' ? 'Sarvam AI' : 'ElevenLabs';
+  const primaryDetail =
+    primaryError instanceof Error ? primaryError.message : 'निवडलेले व्हॉइस इंजिन उपलब्ध नाही.';
+  const secondaryDetail = fallbackErrors
+    .map((fe) => {
+      const msg = fe.error instanceof Error ? fe.error.message : 'उपलब्ध नाही';
+      return `${labelOf(fe.provider)}: ${msg}`;
+    })
+    .join(' | ');
+
+  const combinedMessage = `${labelOf(requestedProvider)} आणि बॅकअप व्हॉइस इंजिन सध्या उपलब्ध नाहीत. ${labelOf(requestedProvider)}: ${primaryDetail}${secondaryDetail ? ` | ${secondaryDetail}` : ''}`;
+
+  throw new DualTtsUnavailableError({
+    message: combinedMessage,
+    requestedProvider,
+    miniMaxStatus: miniMaxErrStatus,
+    sarvamStatus: sarvamErrStatus,
+    elevenLabsStatus: elevenLabsErrStatus,
+  });
 }
 
 export interface DualSynthesizedSpeechResult {
@@ -1447,8 +1936,9 @@ export async function synthesizeDualProviderSpeech(params: {
 
     if (totalBytes === 0) {
       throw new DualTtsUnavailableError({
-        message: 'Sarvam AI आणि ElevenLabs दोन्ही आवाज सध्या उपलब्ध नाहीत.',
+        message: 'व्हॉइस इंजिन सध्या उपलब्ध नाही.',
         requestedProvider: opened.requestedProvider,
+        miniMaxStatus: resolveMiniMaxConfig(process.env).status,
         sarvamStatus: resolveSarvamConfig(process.env).status,
         elevenLabsStatus: 'voice_error',
       });
@@ -1470,8 +1960,9 @@ export async function synthesizeDualProviderSpeech(params: {
   }
 
   throw new DualTtsUnavailableError({
-    message: 'Sarvam AI आणि ElevenLabs दोन्ही आवाज सध्या उपलब्ध नाहीत.',
+    message: 'व्हॉइस इंजिन सध्या उपलब्ध नाही.',
     requestedProvider: opened.requestedProvider,
+    miniMaxStatus: resolveMiniMaxConfig(process.env).status,
     sarvamStatus: resolveSarvamConfig(process.env).status,
     elevenLabsStatus: 'voice_error',
   });

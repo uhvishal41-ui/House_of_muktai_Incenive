@@ -996,7 +996,7 @@ export function HistoryAndReports({
       </div>
 
       <div className="no-print flex flex-col lg:flex-row lg:items-center justify-between gap-3">
-        <div className="inline-flex p-1 bg-slate-200/70 rounded-xl text-sm overflow-x-auto">
+        <div className="inline-flex p-1 bg-slate-100 border border-slate-200/80 rounded-xl text-sm overflow-x-auto">
           {(
             [
               ['batches', `Batches (${batches.length})`],
@@ -1009,10 +1009,10 @@ export function HistoryAndReports({
               key={key}
               type="button"
               onClick={() => setSubTab(key)}
-              className={`px-3.5 py-1.5 rounded-lg text-xs font-medium whitespace-nowrap transition-colors cursor-pointer ${
+              className={`h-9 px-3.5 rounded-lg text-xs font-semibold whitespace-nowrap transition-colors cursor-pointer ${
                 subTab === key
-                  ? 'bg-white text-slate-900 shadow-xs'
-                  : 'text-slate-600 hover:text-slate-900'
+                  ? 'bg-[#0F1F3D] text-white shadow-2xs'
+                  : 'text-slate-600 hover:text-[#0F1F3D]'
               }`}
             >
               {label}
@@ -1020,14 +1020,15 @@ export function HistoryAndReports({
           ))}
         </div>
 
-        <div className="inline-flex flex-wrap items-center gap-1.5 p-1 rounded-xl bg-slate-100/90 border border-slate-200/80 self-start lg:self-auto">
+        <div className="flex flex-wrap items-center gap-2 self-start lg:self-auto">
           <button
             type="button"
             disabled={exportingBackup}
             onClick={handleExportJsonBackup}
-            className="h-8 px-3 rounded-lg border border-slate-200 bg-white hover:bg-slate-50 text-xs font-medium text-slate-800 inline-flex items-center gap-1.5 whitespace-nowrap disabled:opacity-50 cursor-pointer transition-colors"
+            title="Download a complete verified JSON backup of branches, staff, incentives, and salary slips"
+            className="h-9 px-3.5 rounded-lg border border-slate-200 hover:border-slate-300 bg-white hover:bg-slate-50 text-xs font-semibold text-slate-700 hover:text-[#0F1F3D] inline-flex items-center gap-1.5 whitespace-nowrap disabled:opacity-50 cursor-pointer transition-colors"
           >
-            <Download className="w-3.5 h-3.5" />
+            <Download className="w-3.5 h-3.5 text-slate-500" />
             {exportingBackup ? 'Exporting...' : 'Backup JSON'}
           </button>
           {isMainOwner && (
@@ -1037,7 +1038,8 @@ export function HistoryAndReports({
                 setShowCleanResetPanel((v) => !v);
                 setResetConfirmWord('');
               }}
-              className="h-8 px-3 rounded-lg border border-rose-300 bg-rose-50 hover:bg-rose-100 text-xs font-semibold text-rose-800 inline-flex items-center gap-1.5 whitespace-nowrap cursor-pointer transition-colors"
+              title="Main Owner only: download backup and reset transactional records with confirmation"
+              className="h-9 px-3.5 rounded-lg border border-red-200 bg-red-50 hover:bg-red-100 text-xs font-semibold text-red-700 inline-flex items-center gap-1.5 whitespace-nowrap cursor-pointer transition-colors"
             >
               <RotateCcw className="w-3.5 h-3.5" />
               Fresh Start Reset

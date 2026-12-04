@@ -114,7 +114,7 @@ export function MissingSalaryEmployeeModal({
   const [addGender, setAddGender] = useState<string>(row.gender || '');
   const [addCategory, setAddCategory] = useState<string>(row.category || '');
   const [addDoj, setAddDoj] = useState<string>(row.dateOfJoining || '');
-  const [addPhone, setAddPhone] = useState<string>('');
+  const [addPhone, setAddPhone] = useState<string>(row.phone || '');
   const [addPan, setAddPan] = useState<string>(row.panNumber || '');
   const [addUan, setAddUan] = useState<string>(row.uanNumber || '');
   const [addPf, setAddPf] = useState<string>(row.pfNumber || '');
@@ -395,6 +395,7 @@ export function MissingSalaryEmployeeModal({
         gender: row.gender || selectedUpdateEmp.gender,
         category: row.category || selectedUpdateEmp.category,
         dateOfJoining: updDoj.trim(),
+        phone: row.phone || selectedUpdateEmp.phone,
         panNumber: updPan.trim(),
         uanNumber: updUan.trim(),
         pfNumber: updPf.trim(),

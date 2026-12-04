@@ -482,12 +482,13 @@ export function AdminOverview({
             : selectedBranchName
         }
         rightSlot={
-          <div className="flex flex-wrap items-center gap-2">
+          <div className="flex flex-wrap items-center gap-2.5">
             <select
               aria-label="Select branch"
+              title="Filter dashboard metrics by branch"
               value={selectedBranchId}
               onChange={(e) => setSelectedBranchId(e.target.value)}
-              className="h-10 px-3 rounded-lg border border-slate-300 bg-white text-sm font-medium text-[#0F1F3D] max-w-[200px] focus:outline-none focus:border-[#0F1F3D]"
+              className="h-10 px-3 rounded-lg border border-slate-200 hover:border-slate-300 bg-white text-sm font-medium text-[#0F1F3D] max-w-[220px] focus:outline-none focus:ring-2 focus:ring-[#0F1F3D]/15 focus:border-[#0F1F3D] transition-all cursor-pointer"
             >
               <option value="ALL">All 12 Branches</option>
               {branches.map((b) => (
@@ -500,9 +501,10 @@ export function AdminOverview({
             {availableMonths.length > 0 && (
               <select
                 aria-label="Select month"
+                title="Select payroll and incentive month"
                 value={selectedMonth}
                 onChange={(e) => setSelectedMonth(e.target.value)}
-                className="h-10 px-3 rounded-lg border border-slate-300 bg-white text-sm font-medium text-[#0F1F3D] focus:outline-none focus:border-[#0F1F3D]"
+                className="h-10 px-3 rounded-lg border border-slate-200 hover:border-slate-300 bg-white text-sm font-medium text-[#0F1F3D] focus:outline-none focus:ring-2 focus:ring-[#0F1F3D]/15 focus:border-[#0F1F3D] transition-all cursor-pointer"
               >
                 {availableMonths.map((m) => {
                   const hasInc = incentiveMonthKeys.includes(m);
@@ -560,22 +562,24 @@ export function AdminOverview({
         )}
 
       {/* 2. TOP 3 CLEAR HERO CARDS — Total Payout, Net Salary, Total Incentive */}
-      <div className="grid grid-cols-1 md:grid-cols-3 gap-4">
+      <div className="grid grid-cols-1 md:grid-cols-3 gap-4 sm:gap-5">
         {/* Card 1: Total Monthly Payout (Primary Anchor) */}
-        <div className="bg-[#0F1F3D] text-white rounded-xl p-5 sm:p-6 border border-[#1E3A5F] flex flex-col justify-between gap-4">
+        <div className="bg-[#0F1F3D] text-white rounded-xl p-5 sm:p-6 border border-[#1E3A5F] shadow-xs flex flex-col justify-between gap-4">
           <div className="flex items-center justify-between gap-2">
             <div>
               <p className="text-sm font-semibold text-[#DFC27D]">Total Payout</p>
               <p className="text-xs text-slate-300 mt-0.5">Combined Salary + Incentive</p>
             </div>
-            <IndianRupee className="w-5 h-5 text-[#DFC27D] shrink-0" />
+            <div className="w-9 h-9 rounded-lg bg-white/10 inline-flex items-center justify-center shrink-0">
+              <IndianRupee className="w-4.5 h-4.5 text-[#DFC27D]" />
+            </div>
           </div>
 
           <div>
             <p className="text-3xl font-bold tracking-tight font-mono tabular-nums text-white">
               <AnimatedCounter value={metrics.totalCombinedPayoutPaise} mode="paise" durationMs={750} />
             </p>
-            <p className="text-xs text-slate-300 mt-2">
+            <p className="text-xs text-slate-300 mt-2.5">
               Active Staff: <span className="font-mono tabular-nums text-white">{metrics.activeEmployees}</span>
               {' · '}
               Branches: <span className="font-mono tabular-nums text-white">{metrics.activeBranches}</span>
@@ -592,7 +596,7 @@ export function AdminOverview({
         </div>
 
         {/* Card 2: Total Net Salary */}
-        <div className="bg-white rounded-xl p-5 sm:p-6 border border-slate-200 flex flex-col justify-between gap-4">
+        <div className="bg-white rounded-xl p-5 sm:p-6 border border-slate-200 shadow-2xs flex flex-col justify-between gap-4">
           <div className="flex items-center justify-between gap-2">
             <div>
               <p className="text-sm font-semibold text-[#0F1F3D]">Total Net Salary</p>
@@ -602,7 +606,9 @@ export function AdminOverview({
                   : 'No salary slips uploaded this month'}
               </p>
             </div>
-            <ReceiptIndianRupee className="w-5 h-5 text-[#B8923A] shrink-0" />
+            <div className="w-9 h-9 rounded-lg bg-[#F8FAFC] border border-slate-200/80 inline-flex items-center justify-center shrink-0">
+              <ReceiptIndianRupee className="w-4.5 h-4.5 text-[#B8923A]" />
+            </div>
           </div>
 
           <div>
@@ -627,7 +633,7 @@ export function AdminOverview({
         </div>
 
         {/* Card 3: Total Incentive */}
-        <div className="bg-white rounded-xl p-5 sm:p-6 border border-slate-200 flex flex-col justify-between gap-4">
+        <div className="bg-white rounded-xl p-5 sm:p-6 border border-slate-200 shadow-2xs flex flex-col justify-between gap-4">
           <div className="flex items-center justify-between gap-2">
             <div>
               <p className="text-sm font-semibold text-[#0F1F3D]">Total Incentive</p>
@@ -637,7 +643,9 @@ export function AdminOverview({
                   : 'No incentives published this month'}
               </p>
             </div>
-            <Award className="w-5 h-5 text-[#B8923A] shrink-0" />
+            <div className="w-9 h-9 rounded-lg bg-[#F8FAFC] border border-slate-200/80 inline-flex items-center justify-center shrink-0">
+              <Award className="w-4.5 h-4.5 text-[#B8923A]" />
+            </div>
           </div>
 
           <div>
@@ -662,11 +670,11 @@ export function AdminOverview({
       </div>
 
       {/* 3. SINGLE SIMPLE SWITCH: Salary Details vs Incentive Details */}
-      <section className="bg-white border border-slate-200 rounded-xl overflow-hidden">
-        <div className="px-5 py-3.5 border-b border-slate-100 flex flex-wrap items-center justify-between gap-3">
+      <section className="bg-white border border-slate-200 rounded-xl shadow-2xs overflow-hidden">
+        <div className="px-5 sm:px-6 py-4 border-b border-slate-100 flex flex-wrap items-center justify-between gap-3">
           {/* One clear segmented control */}
           <div
-            className="inline-flex items-center gap-1 p-1 rounded-lg bg-slate-100"
+            className="inline-flex items-center gap-1 p-1 rounded-lg bg-slate-100 border border-slate-200/70"
             role="tablist"
             aria-label="Select details view"
           >
@@ -675,9 +683,9 @@ export function AdminOverview({
               role="tab"
               aria-selected={activeTab === 'salary'}
               onClick={() => setActiveTab('salary')}
-              className={`h-9 px-4 rounded-md text-sm font-semibold transition-colors cursor-pointer whitespace-nowrap ${
+              className={`h-9 px-4 rounded-md text-xs sm:text-sm font-semibold transition-colors cursor-pointer whitespace-nowrap ${
                 activeTab === 'salary'
-                  ? 'bg-[#0F1F3D] text-white'
+                  ? 'bg-[#0F1F3D] text-white shadow-2xs'
                   : 'text-slate-600 hover:text-[#0F1F3D]'
               }`}
             >
@@ -688,9 +696,9 @@ export function AdminOverview({
               role="tab"
               aria-selected={activeTab === 'incentive'}
               onClick={() => setActiveTab('incentive')}
-              className={`h-9 px-4 rounded-md text-sm font-semibold transition-colors cursor-pointer whitespace-nowrap ${
+              className={`h-9 px-4 rounded-md text-xs sm:text-sm font-semibold transition-colors cursor-pointer whitespace-nowrap ${
                 activeTab === 'incentive'
-                  ? 'bg-[#0F1F3D] text-white'
+                  ? 'bg-[#0F1F3D] text-white shadow-2xs'
                   : 'text-slate-600 hover:text-[#0F1F3D]'
               }`}
             >
@@ -698,24 +706,26 @@ export function AdminOverview({
             </button>
           </div>
 
-          {/* Single contextual upload/action button */}
-          <div className="flex items-center gap-2">
+          {/* Clear Primary vs Secondary contextual action buttons */}
+          <div className="flex flex-wrap items-center gap-2">
             {activeTab === 'salary' ? (
               <button
                 type="button"
                 onClick={() => onNavigate('salary')}
-                className="h-9 px-4 rounded-lg bg-[#FDF8EC] hover:bg-[#FAF0D7] border border-[#B8923A]/55 text-xs font-semibold text-[#0F1F3D] inline-flex items-center gap-1.5 cursor-pointer whitespace-nowrap transition-colors"
+                title="Open Salary Slips workspace to upload monthly salary sheets"
+                className="h-9 px-4 rounded-lg bg-[#0F1F3D] hover:bg-[#162B50] text-xs font-semibold text-white inline-flex items-center gap-1.5 cursor-pointer whitespace-nowrap transition-colors shadow-2xs"
               >
-                <ReceiptIndianRupee className="w-4 h-4 text-[#9A7625]" />
+                <ReceiptIndianRupee className="w-4 h-4 text-[#DFC27D]" />
                 <span>Upload Salary Excel</span>
               </button>
             ) : (
               <button
                 type="button"
                 onClick={() => onNavigate('import')}
-                className="h-9 px-4 rounded-lg bg-[#FDF8EC] hover:bg-[#FAF0D7] border border-[#B8923A]/55 text-xs font-semibold text-[#0F1F3D] inline-flex items-center gap-1.5 cursor-pointer whitespace-nowrap transition-colors"
+                title="Open Excel Upload workspace to publish daily or monthly incentives"
+                className="h-9 px-4 rounded-lg bg-[#0F1F3D] hover:bg-[#162B50] text-xs font-semibold text-white inline-flex items-center gap-1.5 cursor-pointer whitespace-nowrap transition-colors shadow-2xs"
               >
-                <FileSpreadsheet className="w-4 h-4 text-[#9A7625]" />
+                <FileSpreadsheet className="w-4 h-4 text-[#DFC27D]" />
                 <span>Upload Incentive Excel</span>
               </button>
             )}
@@ -723,7 +733,8 @@ export function AdminOverview({
             <button
               type="button"
               onClick={() => onNavigate('branch-reports')}
-              className="h-9 px-3.5 rounded-lg border border-slate-200 bg-white hover:bg-slate-50 text-xs font-semibold text-slate-700 inline-flex items-center gap-1.5 cursor-pointer whitespace-nowrap transition-colors"
+              title="Download and inspect branch-wise payroll & incentive reports"
+              className="h-9 px-3.5 rounded-lg border border-slate-200 hover:border-slate-300 bg-white hover:bg-slate-50 text-xs font-semibold text-slate-700 hover:text-[#0F1F3D] inline-flex items-center gap-1.5 cursor-pointer whitespace-nowrap transition-colors"
             >
               <FolderDown className="w-4 h-4 text-slate-500" />
               <span>Branch Reports</span>
@@ -821,10 +832,10 @@ export function AdminOverview({
       </section>
 
       {/* 4. CLEAN 12-BRANCH TABLE — One Row per Branch: Name | Salary | Incentive | Total */}
-      <section className="bg-white border border-slate-200 rounded-xl overflow-hidden">
-        <div className="px-5 py-4 border-b border-slate-100 flex flex-wrap items-center justify-between gap-3">
+      <section className="bg-white border border-slate-200 rounded-xl shadow-2xs overflow-hidden">
+        <div className="px-5 sm:px-6 py-4 border-b border-slate-100 flex flex-wrap items-center justify-between gap-3">
           <div>
-            <h2 className="text-base font-bold text-[#0F1F3D]">Branch-Wise Summary</h2>
+            <h2 className="text-base font-bold text-[#0F1F3D] tracking-tight">Branch-Wise Summary</h2>
             <p className="text-xs text-slate-500 mt-0.5">
               Click any branch row to filter the dashboard for that branch
             </p>
@@ -833,7 +844,7 @@ export function AdminOverview({
             <button
               type="button"
               onClick={() => setSelectedBranchId('ALL')}
-              className="h-8 px-3 rounded-lg border border-slate-200 bg-slate-50 hover:bg-slate-100 text-xs font-semibold text-[#0F1F3D] cursor-pointer"
+              className="h-9 px-3.5 rounded-lg border border-slate-200 hover:border-slate-300 bg-white hover:bg-slate-50 text-xs font-semibold text-[#0F1F3D] cursor-pointer transition-colors"
             >
               Show All 12 Branches
             </button>
@@ -841,12 +852,15 @@ export function AdminOverview({
         </div>
 
         {metrics.branchRows.length === 0 ? (
-          <div className="py-10 px-4 text-center">
-            <p className="text-sm text-slate-600 mb-3">No branches configured yet.</p>
+          <div className="py-12 px-4 text-center">
+            <p className="text-sm font-medium text-slate-700">No branches configured yet.</p>
+            <p className="text-xs text-slate-500 mt-1 mb-4">
+              Add or sync your 12 official showroom branches to view branch-wise totals here.
+            </p>
             <button
               type="button"
               onClick={() => onNavigate('branches')}
-              className="px-4 py-2 text-xs font-semibold text-white bg-[#0F1F3D] rounded-lg hover:bg-[#162B50] cursor-pointer"
+              className="h-9 px-4 text-xs font-semibold text-white bg-[#0F1F3D] rounded-lg hover:bg-[#162B50] cursor-pointer transition-colors"
             >
               Open Branch Master
             </button>
@@ -855,12 +869,14 @@ export function AdminOverview({
           <div className="overflow-x-auto">
             <table className="w-full text-left border-collapse">
               <thead>
-                <tr className="bg-slate-50 border-b border-slate-200 text-xs font-semibold text-slate-600">
-                  <th className="py-3 pl-5 pr-2 w-10">#</th>
-                  <th className="py-3 px-3">Branch</th>
-                  <th className="py-3 px-3 text-right">Net Salary</th>
-                  <th className="py-3 px-3 text-right">Incentive</th>
-                  <th className="py-3 pl-3 pr-5 text-right">Total Payout</th>
+                <tr className="bg-[#F8FAFC] border-b border-slate-200 text-[11px] font-semibold uppercase tracking-wider text-slate-500">
+                  <th className="py-3 pl-5 sm:pl-6 pr-2 w-12 sticky top-0 bg-[#F8FAFC]">#</th>
+                  <th className="py-3 px-3 sticky top-0 bg-[#F8FAFC]">Branch</th>
+                  <th className="py-3 px-3 text-right sticky top-0 bg-[#F8FAFC]">Net Salary</th>
+                  <th className="py-3 px-3 text-right sticky top-0 bg-[#F8FAFC]">Incentive</th>
+                  <th className="py-3 pl-3 pr-5 sm:pr-6 text-right sticky top-0 bg-[#F8FAFC]">
+                    Total Payout
+                  </th>
                 </tr>
               </thead>
               <tbody className="divide-y divide-slate-100 text-sm">
@@ -990,7 +1006,7 @@ export function AdminOverview({
 
       {/* 6. TODAY'S BIRTHDAYS BANNER (Only shown prominently if there is a birthday today!) */}
       {birthdayOverview.today.length > 0 && (
-        <section className="bg-[#FFFDF7] border border-[#B8923A]/45 rounded-xl p-4 sm:p-5 space-y-3">
+        <section className="bg-white border border-slate-200 rounded-xl shadow-2xs p-5 sm:p-6 space-y-3.5">
           <div className="flex items-center justify-between gap-2">
             <div className="flex items-center gap-2 text-sm font-bold text-[#0F1F3D]">
               <Cake className="w-4 h-4 text-[#B8923A]" />
@@ -999,7 +1015,7 @@ export function AdminOverview({
             <button
               type="button"
               onClick={() => onNavigate('employees')}
-              className="text-xs font-semibold text-[#1E3A5F] hover:text-[#0F1F3D] cursor-pointer"
+              className="text-xs font-semibold text-[#1E3A5F] hover:text-[#0F1F3D] hover:underline cursor-pointer"
             >
               Manage DOBs
             </button>

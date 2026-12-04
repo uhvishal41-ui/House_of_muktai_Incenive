@@ -19,9 +19,10 @@ export const PWAInstallButton: React.FC<Props> = ({ label = 'Install App' }) => 
       <button
         type="button"
         onClick={install}
-        className="h-8 px-3 rounded-lg bg-[#0F1F3D] hover:bg-[#162B50] active:scale-[0.98] text-white text-xs font-semibold inline-flex items-center gap-1.5 whitespace-nowrap shrink-0 cursor-pointer transition-all"
+        title="Install House of Muktai as a desktop or mobile app"
+        className="h-9 px-3 rounded-lg bg-[#0F1F3D] hover:bg-[#162B50] active:scale-[0.98] text-white text-xs font-semibold inline-flex items-center gap-1.5 whitespace-nowrap shrink-0 cursor-pointer transition-all shadow-2xs"
       >
-        <Download className="w-3.5 h-3.5 text-[#DFC27D]" />
+        <Download className="w-3.5 h-3.5 text-[#DFC27D] shrink-0" />
         <span>{label}</span>
       </button>
     );
@@ -33,9 +34,10 @@ export const PWAInstallButton: React.FC<Props> = ({ label = 'Install App' }) => 
         <button
           type="button"
           onClick={() => setShowIOSGuide(true)}
-          className="h-8 px-3 rounded-lg border border-slate-200 bg-white hover:bg-slate-50 text-slate-800 text-xs font-medium inline-flex items-center gap-1.5 whitespace-nowrap shrink-0 cursor-pointer"
+          title="How to install House of Muktai on iPhone or iPad"
+          className="h-9 px-3 rounded-lg border border-slate-200 hover:border-slate-300 bg-white hover:bg-slate-50 text-slate-700 hover:text-[#0F1F3D] text-xs font-semibold inline-flex items-center gap-1.5 whitespace-nowrap shrink-0 cursor-pointer transition-colors"
         >
-          <Download className="w-3.5 h-3.5" />
+          <Download className="w-3.5 h-3.5 shrink-0" />
           <span>{label}</span>
         </button>
 
