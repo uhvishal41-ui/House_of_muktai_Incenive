@@ -6,6 +6,7 @@ import {
   Building2,
   Cake,
   Calendar,
+  Camera,
   Check,
   Eye,
   EyeOff,
@@ -23,6 +24,7 @@ import {
   TrendingUp,
   User,
   Wallet,
+  X,
 } from 'lucide-react';
 import { AnimatePresence, motion } from 'motion/react';
 import { useAuth } from '../../context/AuthContext';
@@ -85,6 +87,7 @@ import {
 import {
   isMonthVisibleToEmployees,
   isSalarySlipMonthVisibleToEmployees,
+  requiresMandatoryEmployeeSelfie,
 } from '../../lib/departmentLeaderboardEngine';
 import type {
   BirthdayProfile,
@@ -112,6 +115,7 @@ import { ToastStack, useToastQueue } from '../common/ToastStack';
 import { BranchManagerFloorView } from './BranchManagerFloorView';
 import { DepartmentLeaderboardCard } from './DepartmentLeaderboardCard';
 import { EmployeeSettingsTab } from './EmployeeSettingsTab';
+import { MandatorySelfieGate, SelfieCaptureWidget } from './MandatorySelfieGate';
 import { SalarySlipFullList, SalarySlipHomeCard } from './SalarySlipSection';
 import { StaffBirthdaysSection } from './StaffBirthdaysSection';
 
@@ -287,6 +291,8 @@ export function EmployeePortal() {
   const [pwdMessage, setPwdMessage] = useState<{ type: 'ok' | 'err'; text: string } | null>(null);
   const [authPasswordAlreadyUpdated, setAuthPasswordAlreadyUpdated] = useState(false);
   const [justUnlockedPortal, setJustUnlockedPortal] = useState(false);
+  const [selfieModalOpen, setSelfieModalOpen] = useState(false);
+  const [selfieSaving, setSelfieSaving] = useState(false);
   const { toasts, pushToast, dismissToast } = useToastQueue();
 
   const toggleLang = (next: AppLang) => {
@@ -299,10 +305,12 @@ export function EmployeePortal() {
   };
 
   const requiresFirstLoginPasswordChange = Boolean(employeeProfile?.mustChangePassword);
+  const requiresMandatorySelfiePhoto = requiresMandatoryEmployeeSelfie(employeeProfile);
+  const isPortalGateActive = requiresFirstLoginPasswordChange || requiresMandatorySelfiePhoto;
 
   // 1. Real-time Admin Month Visibility listener (loaded first so queries match Firestore rules)
   useEffect(() => {
-    if (!employeeLoginGate.allowed || requiresFirstLoginPasswordChange || !user?.uid) {
+    if (!employeeLoginGate.allowed || isPortalGateActive || !user?.uid) {
       setVisibilitySettings(DEFAULT_PORTAL_VISIBILITY);
       setVisibilityLoaded(false);
       return;
@@ -312,11 +320,11 @@ export function EmployeePortal() {
       setVisibilityLoaded(true);
     });
     return () => unsub();
-  }, [employeeLoginGate.allowed, requiresFirstLoginPasswordChange, user?.uid]);
+  }, [employeeLoginGate.allowed, isPortalGateActive, user?.uid]);
 
   // 2. Real-time Firestore live subscriptions across ALL employee-scoped collections (visibility-aware)
   useEffect(() => {
-    if (!employeeLoginGate.allowed || requiresFirstLoginPasswordChange || !user?.uid) {
+    if (!employeeLoginGate.allowed || isPortalGateActive || !user?.uid) {
       setRawIncentives([]);
       setRawSummaries([]);
       setNotifications([]);
@@ -452,7 +460,7 @@ export function EmployeePortal() {
     };
   }, [
     employeeLoginGate.allowed,
-    requiresFirstLoginPasswordChange,
+    isPortalGateActive,
     user?.uid,
     employeeProfile?.employeeId,
     visibilityLoaded,
@@ -473,7 +481,7 @@ export function EmployeePortal() {
   useEffect(() => {
     if (
       !employeeLoginGate.allowed ||
-      requiresFirstLoginPasswordChange ||
+      isPortalGateActive ||
       !user?.uid ||
       !employeeProfile?.employeeId
     ) {
@@ -498,7 +506,7 @@ export function EmployeePortal() {
     };
   }, [
     employeeLoginGate.allowed,
-    requiresFirstLoginPasswordChange,
+    isPortalGateActive,
     user?.uid,
     employeeProfile?.employeeId,
     todayIst.year,
@@ -508,7 +516,7 @@ export function EmployeePortal() {
   useEffect(() => {
     if (
       !employeeLoginGate.allowed ||
-      requiresFirstLoginPasswordChange ||
+      isPortalGateActive ||
       !employeeProfile?.employeeId ||
       !isOwnBirthdayToday
     ) {
@@ -525,7 +533,7 @@ export function EmployeePortal() {
     }
   }, [
     employeeLoginGate.allowed,
-    requiresFirstLoginPasswordChange,
+    isPortalGateActive,
     employeeProfile?.employeeId,
     isOwnBirthdayToday,
     todayIst.isoDate,
@@ -569,7 +577,7 @@ export function EmployeePortal() {
   useEffect(() => {
     if (
       !employeeLoginGate.allowed ||
-      requiresFirstLoginPasswordChange ||
+      isPortalGateActive ||
       !employeeProfile ||
       !selectedMonth ||
       !isMonthVisibleToEmployees(selectedMonth, visibilitySettings)
@@ -596,7 +604,7 @@ export function EmployeePortal() {
     };
   }, [
     employeeLoginGate.allowed,
-    requiresFirstLoginPasswordChange,
+    isPortalGateActive,
     employeeProfile?.employeeId,
     employeeProfile?.departmentId,
     selectedMonth,
@@ -965,6 +973,24 @@ export function EmployeePortal() {
     }
   };
 
+  const handleSelfiePhotoSave = async (photoDataUrl: string) => {
+    if (!employeeProfile) return;
+    setSelfieSaving(true);
+    try {
+      await updateOwnEmployeeProfile(employeeProfile.employeeId, { photoDataUrl });
+      await refreshEmployeeProfile();
+      setSelfieModalOpen(false);
+      pushToast(
+        isMr
+          ? 'सेल्फी प्रोफाईल फोटो यशस्वीरित्या अपलोड झाला!'
+          : 'Selfie profile photo uploaded successfully!',
+        { tone: 'success', durationMs: 3200 },
+      );
+    } finally {
+      setSelfieSaving(false);
+    }
+  };
+
   const handlePasswordChange = async (e: React.FormEvent) => {
     e.preventDefault();
     if (newPassword.length < 8) {
@@ -1266,6 +1292,20 @@ export function EmployeePortal() {
           <CompanyFooter />
         </div>
       </div>
+    );
+  }
+
+  // Strict Mandatory Selfie Profile Photo Gate for ALL active employees without a saved photo
+  if (requiresMandatorySelfiePhoto && employeeProfile) {
+    return (
+      <MandatorySelfieGate
+        employee={employeeProfile}
+        lang={lang}
+        onToggleLang={toggleLang}
+        onLogout={logout}
+        onSavePhoto={handleSelfiePhotoSave}
+        signOutLabel={t.signOut}
+      />
     );
   }
 
@@ -2488,9 +2528,43 @@ export function EmployeePortal() {
                     onSubmit={handleProfileSave}
                     className="bg-white border border-slate-200/90 rounded-2xl p-4 sm:p-6 space-y-4 shadow-2xs max-w-2xl"
                   >
-                    <div>
-                      <h2 className="text-base font-semibold text-[#0F1F3D]">{t.profileTitle}</h2>
-                      <p className="text-xs text-slate-500 mt-0.5">{t.profileSub}</p>
+                    <div className="flex items-center justify-between gap-3 flex-wrap">
+                      <div>
+                        <h2 className="text-base font-semibold text-[#0F1F3D]">{t.profileTitle}</h2>
+                        <p className="text-xs text-slate-500 mt-0.5">{t.profileSub}</p>
+                      </div>
+                      <button
+                        type="button"
+                        onClick={() => setSelfieModalOpen(true)}
+                        className="h-9 px-3 rounded-xl bg-[#FDF8EC] hover:bg-[#F7ECCF] border border-[#B8923A]/45 text-[#0F1F3D] text-xs font-semibold inline-flex items-center gap-1.5 transition-colors cursor-pointer"
+                      >
+                        <Camera className="w-3.5 h-3.5 text-[#9A7625]" />
+                        <span>{isMr ? 'सेल्फी बदला' : 'Update Selfie'}</span>
+                      </button>
+                    </div>
+
+                    <div className="flex items-center gap-3.5 p-3.5 rounded-xl bg-[#F8FAFC] border border-slate-200/80">
+                      <div className="w-16 h-16 rounded-full bg-[#0F1F3D] border-2 border-[#B8923A]/60 text-[#DFC27D] font-bold text-base flex items-center justify-center overflow-hidden shrink-0 shadow-xs">
+                        {employeeProfile?.photoDataUrl ? (
+                          <img
+                            src={employeeProfile.photoDataUrl}
+                            alt={employeeProfile.fullName}
+                            className="w-full h-full object-cover"
+                          />
+                        ) : (
+                          initials
+                        )}
+                      </div>
+                      <div className="min-w-0 flex-1">
+                        <p className="text-sm font-bold text-[#0F1F3D] truncate">
+                          {employeeProfile!.fullName}
+                        </p>
+                        <p className="text-[11px] text-slate-500 mt-0.5">
+                          {isMr
+                            ? 'तुमचा सेल्फी प्रोफाईल फोटो सेव्ह आहे. नवीन सेल्फी घेण्यासाठी "सेल्फी बदला" वर क्लिक करा.'
+                            : 'Your selfie profile photo is verified and saved. Tap "Update Selfie" anytime to retake.'}
+                        </p>
+                      </div>
                     </div>
 
                     {profileMessage && (
@@ -2954,6 +3028,44 @@ export function EmployeePortal() {
           }, 120);
         }}
       />
+      {selfieModalOpen && employeeProfile && (
+        <div
+          role="dialog"
+          aria-modal="true"
+          aria-label={isMr ? 'सेल्फी फोटो अपडेट करा' : 'Update Selfie Profile Photo'}
+          className="fixed inset-0 z-50 bg-slate-900/60 backdrop-blur-xs flex items-center justify-center p-4"
+        >
+          <div className="w-full max-w-md bg-white rounded-2xl border border-slate-200 shadow-xl overflow-hidden">
+            <div className="bg-[#0F1F3D] text-white px-5 py-3.5 flex items-center justify-between gap-3">
+              <div className="flex items-center gap-2.5 min-w-0">
+                <Camera className="w-4 h-4 text-[#DFC27D] shrink-0" />
+                <h2 className="text-sm font-semibold truncate">
+                  {isMr ? 'नवीन सेल्फी फोटो घ्या' : 'Update Selfie Profile Photo'}
+                </h2>
+              </div>
+              <button
+                type="button"
+                disabled={selfieSaving}
+                onClick={() => setSelfieModalOpen(false)}
+                aria-label={isMr ? 'बंद करा' : 'Close'}
+                className="w-8 h-8 rounded-lg bg-white/10 hover:bg-white/20 text-white inline-flex items-center justify-center cursor-pointer disabled:opacity-50"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+            <div className="p-5">
+              <SelfieCaptureWidget
+                lang={lang}
+                employeeName={employeeProfile.fullName}
+                submitLabel={isMr ? 'नवीन सेल्फी सेव्ह करा' : 'Save New Selfie'}
+                saving={selfieSaving}
+                onSavePhoto={handleSelfiePhotoSave}
+                onCancel={() => setSelfieModalOpen(false)}
+              />
+            </div>
+          </div>
+        </div>
+      )}
       <ToastStack toasts={toasts} onDismiss={dismissToast} />
       <OfflineIndicator />
     </div>

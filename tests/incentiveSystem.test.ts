@@ -19,6 +19,8 @@ import {
 import {
   isMonthVisibleToEmployees,
   isSalarySlipMonthVisibleToEmployees,
+  isValidEmployeePhotoDataUrl,
+  requiresMandatoryEmployeeSelfie,
 } from '../src/lib/departmentLeaderboardEngine.ts';
 import {
   aggregateEmployeeMonth,
@@ -7663,4 +7665,77 @@ test('95. Sales ID never hijacks a different employee sharing the same EMP ID di
   );
   assert.ok(serviceSrc.includes('SALES_${cleanSaleId}'));
 });
+
+test('96. Mandatory Employee Login Selfie Profile Photo Gate, Validation & Firestore Self-Update Rules', () => {
+  const validJpeg = `data:image/jpeg;base64,${'A'.repeat(120)}`;
+  const validWebp = `data:image/webp;base64,${'B'.repeat(120)}`;
+  const validPng = `data:image/png;base64,${'C'.repeat(120)}`;
+
+  // 1. Strict photo data URL validation
+  assert.equal(isValidEmployeePhotoDataUrl(validJpeg), true);
+  assert.equal(isValidEmployeePhotoDataUrl(validWebp), true);
+  assert.equal(isValidEmployeePhotoDataUrl(validPng), true);
+  assert.equal(isValidEmployeePhotoDataUrl(''), false);
+  assert.equal(isValidEmployeePhotoDataUrl(undefined), false);
+  assert.equal(isValidEmployeePhotoDataUrl('https://evil.example/photo.jpg'), false);
+  assert.equal(isValidEmployeePhotoDataUrl('data:image/svg+xml;base64,PHN2Zz48L3N2Zz4='), false);
+  assert.equal(isValidEmployeePhotoDataUrl(`data:image/jpeg;base64,${'A'.repeat(45001)}`), false);
+
+  // 2. Mandatory selfie gate blocks ACTIVE employees with missing or invalid photoDataUrl
+  assert.equal(requiresMandatoryEmployeeSelfie(null), false);
+  assert.equal(requiresMandatoryEmployeeSelfie(undefined), false);
+  assert.equal(
+    requiresMandatoryEmployeeSelfie({ status: 'INACTIVE', photoDataUrl: undefined }),
+    false,
+  );
+  assert.equal(
+    requiresMandatoryEmployeeSelfie({ status: 'ACTIVE', photoDataUrl: undefined }),
+    true,
+  );
+  assert.equal(
+    requiresMandatoryEmployeeSelfie({ status: 'ACTIVE', photoDataUrl: '' }),
+    true,
+  );
+  assert.equal(
+    requiresMandatoryEmployeeSelfie({ status: 'ACTIVE', photoDataUrl: 'invalid-url' }),
+    true,
+  );
+  assert.equal(
+    requiresMandatoryEmployeeSelfie({ status: 'ACTIVE', photoDataUrl: validJpeg }),
+    false,
+  );
+
+  // 3. metadata.json declares camera frame permission alongside microphone
+  const metaJson = JSON.parse(
+    fs.readFileSync(path.resolve(process.cwd(), 'metadata.json'), 'utf-8'),
+  ) as { requestFramePermissions?: string[] };
+  assert.ok(metaJson.requestFramePermissions?.includes('camera'));
+  assert.ok(metaJson.requestFramePermissions?.includes('microphone'));
+
+  // 4. firestore.rules permits active employee self-update of strictly validated photoDataUrl only
+  const rulesText = fs.readFileSync(path.resolve(process.cwd(), 'firestore.rules'), 'utf-8');
+  const selfUpdateMatch = rulesText.match(
+    /function isValidEmployeeSelfUpdate\(oldData, newData\)\s*\{[\s\S]*?\n    \}/,
+  );
+  assert.ok(selfUpdateMatch, 'isValidEmployeeSelfUpdate function must exist');
+  const selfUpdateBlock = selfUpdateMatch[0];
+  assert.ok(selfUpdateBlock.includes("'photoDataUrl'"));
+  assert.ok(selfUpdateBlock.includes('newData.photoDataUrl.size() <= 45000'));
+  assert.ok(
+    selfUpdateBlock.includes('^data:image/(jpeg|jpg|png|webp);base64,[A-Za-z0-9+/=]+$'),
+  );
+  assert.ok(selfUpdateBlock.includes('newData.role == oldData.role'));
+  assert.ok(selfUpdateBlock.includes('newData.status == oldData.status'));
+
+  // 5. EmployeePortal gates dashboard & Firestore listeners on requiresMandatorySelfiePhoto and renders MandatorySelfieGate
+  const portalSrc = fs.readFileSync(
+    path.resolve(process.cwd(), 'src/components/staff/EmployeePortal.tsx'),
+    'utf-8',
+  );
+  assert.ok(portalSrc.includes('requiresMandatoryEmployeeSelfie(employeeProfile)'));
+  assert.ok(portalSrc.includes('const isPortalGateActive = requiresFirstLoginPasswordChange || requiresMandatorySelfiePhoto;'));
+  assert.ok(portalSrc.includes('if (requiresMandatorySelfiePhoto && employeeProfile)'));
+  assert.ok(portalSrc.includes('<MandatorySelfieGate'));
+});
+
 

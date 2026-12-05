@@ -528,6 +528,92 @@ export function buildDepartmentCsvTemplate(employees: Employee[]): string {
   return [header, ...lines].join('\n');
 }
 
+const EMPLOYEE_PHOTO_DATA_URL_REGEX =
+  /^data:image\/(jpeg|jpg|png|webp);base64,[A-Za-z0-9+/=]+$/;
+
+/**
+ * Strictly validates an employee profile photo data URL so it matches Firestore rules
+ * (base64 JPEG/PNG/WebP only, 30..MAX_EMPLOYEE_PHOTO_DATA_URL_LEN chars).
+ */
+export function isValidEmployeePhotoDataUrl(value: unknown): value is string {
+  if (typeof value !== 'string') return false;
+  const trimmed = value.trim();
+  if (trimmed.length < 30 || trimmed.length > MAX_EMPLOYEE_PHOTO_DATA_URL_LEN) {
+    return false;
+  }
+  return EMPLOYEE_PHOTO_DATA_URL_REGEX.test(trimmed);
+}
+
+/**
+ * Mandatory Selfie Profile Photo gate predicate for Employee Portal login.
+ * Every ACTIVE employee without a valid saved profile photo must capture and upload
+ * a selfie before accessing the Employee Portal dashboard.
+ */
+export function requiresMandatoryEmployeeSelfie(
+  employee: Pick<Employee, 'status' | 'photoDataUrl'> | null | undefined,
+): boolean {
+  if (!employee) return false;
+  if (employee.status !== 'ACTIVE') return false;
+  return !isValidEmployeePhotoDataUrl(employee.photoDataUrl);
+}
+
+function encodeSquareCanvasToEmployeePhotoDataUrl(canvas: HTMLCanvasElement): string {
+  let output = canvas.toDataURL('image/webp', 0.78);
+  if (!output.startsWith('data:image/webp') || output.length > MAX_EMPLOYEE_PHOTO_DATA_URL_LEN) {
+    output = canvas.toDataURL('image/jpeg', 0.78);
+  }
+  if (output.length > MAX_EMPLOYEE_PHOTO_DATA_URL_LEN) {
+    output = canvas.toDataURL('image/jpeg', 0.58);
+  }
+  if (!isValidEmployeePhotoDataUrl(output)) {
+    throw new Error('Compressed photo is still too large. Please try a clearer portrait photo.');
+  }
+  return output;
+}
+
+/**
+ * Captures the current frame from a live front-facing camera <video> element into a
+ * square center-cropped, Firestore-safe compressed data URL (<= 35 KB).
+ */
+export function captureVideoFrameToEmployeePhotoDataUrl(
+  video: HTMLVideoElement,
+  options?: { mirror?: boolean; size?: number },
+): string {
+  const vw = video.videoWidth;
+  const vh = video.videoHeight;
+  if (!vw || !vh) {
+    throw new Error('Camera feed is not ready yet. Please wait a moment and try again.');
+  }
+
+  const size = options?.size ?? 200;
+  const canvas = document.createElement('canvas');
+  canvas.width = size;
+  canvas.height = size;
+  const ctx = canvas.getContext('2d');
+  if (!ctx) {
+    throw new Error('Image canvas is not available in this browser.');
+  }
+
+  const minSide = Math.min(vw, vh);
+  const sx = Math.floor((vw - minSide) / 2);
+  const sy = Math.floor((vh - minSide) / 2);
+
+  ctx.fillStyle = '#FFFFFF';
+  ctx.fillRect(0, 0, size, size);
+
+  if (options?.mirror) {
+    ctx.save();
+    ctx.translate(size, 0);
+    ctx.scale(-1, 1);
+    ctx.drawImage(video, sx, sy, minSide, minSide, 0, 0, size, size);
+    ctx.restore();
+  } else {
+    ctx.drawImage(video, sx, sy, minSide, minSide, 0, 0, size, size);
+  }
+
+  return encodeSquareCanvasToEmployeePhotoDataUrl(canvas);
+}
+
 /**
  * Client-side square center-crop + compression for Employee Photos.
  * Guarantees compact <= 35 KB thumbnail data URL safe for Firestore and fast mobile rendering.
@@ -554,7 +640,7 @@ export async function compressEmployeePhotoToDataUrl(file: File): Promise<string
     el.src = dataUrl;
   });
 
-  const size = 160;
+  const size = 200;
   const canvas = document.createElement('canvas');
   canvas.width = size;
   canvas.height = size;
@@ -571,15 +657,5 @@ export async function compressEmployeePhotoToDataUrl(file: File): Promise<string
   ctx.fillRect(0, 0, size, size);
   ctx.drawImage(img, sx, sy, minSide, minSide, 0, 0, size, size);
 
-  let output = canvas.toDataURL('image/webp', 0.78);
-  if (!output.startsWith('data:image/webp') || output.length > MAX_EMPLOYEE_PHOTO_DATA_URL_LEN) {
-    output = canvas.toDataURL('image/jpeg', 0.78);
-  }
-  if (output.length > MAX_EMPLOYEE_PHOTO_DATA_URL_LEN) {
-    output = canvas.toDataURL('image/jpeg', 0.58);
-  }
-  if (output.length > MAX_EMPLOYEE_PHOTO_DATA_URL_LEN) {
-    throw new Error('Compressed photo is still too large. Please try a simpler portrait photo.');
-  }
-  return output;
+  return encodeSquareCanvasToEmployeePhotoDataUrl(canvas);
 }

@@ -46,7 +46,11 @@ import {
   planBranchTransferConsolidation,
   resolveCanonicalBranchName,
 } from '../lib/incentiveEngine';
-import { getDepartmentById, isMonthVisibleToEmployees } from '../lib/departmentLeaderboardEngine';
+import {
+  getDepartmentById,
+  isMonthVisibleToEmployees,
+  isValidEmployeePhotoDataUrl,
+} from '../lib/departmentLeaderboardEngine';
 import { buildBirthdayProfileFromEmployee, parseDobToIso } from '../lib/birthdayEngine';
 import {
   buildActiveAuthUidRecord,
@@ -2453,13 +2457,15 @@ export async function updateOwnEmployeeProfile(
     address?: string;
     emergencyContact?: string;
     mustChangePassword?: boolean;
+    photoDataUrl?: string;
   },
   options?: {
     newPasswordForReauth?: string;
   },
 ): Promise<void> {
+  const nowIso = new Date().toISOString();
   const payload: Record<string, string | boolean> = {
-    updatedAt: new Date().toISOString(),
+    updatedAt: nowIso,
   };
   if (typeof updates.phone === 'string') {
     payload.phone = updates.phone.trim().slice(0, 24);
@@ -2472,6 +2478,15 @@ export async function updateOwnEmployeeProfile(
   }
   if (typeof updates.mustChangePassword === 'boolean') {
     payload.mustChangePassword = updates.mustChangePassword;
+  }
+  if (typeof updates.photoDataUrl === 'string') {
+    const trimmedPhoto = updates.photoDataUrl.trim();
+    if (!isValidEmployeePhotoDataUrl(trimmedPhoto)) {
+      throw new Error(
+        'Invalid selfie photo format or size. Please capture a fresh selfie photo and try again.',
+      );
+    }
+    payload.photoDataUrl = trimmedPhoto;
   }
 
   const targetRef = doc(db, 'employees', employeeId);

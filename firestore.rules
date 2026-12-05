@@ -295,7 +295,7 @@ service cloud.firestore {
         && isNonEmptyString(data.updatedAt, 40);
     }
 
-    // Dedicated strict validator for Active Employee self-updates (first-login password flag + contact info)
+    // Dedicated strict validator for Active Employee self-updates (first-login password flag + mandatory selfie photo + contact info)
     // Validates every permitted mutable field while guaranteeing all Admin-managed fields remain 100% immutable.
     function isValidEmployeeSelfUpdate(oldData, newData) {
       return oldData.authUid == request.auth.uid
@@ -310,12 +310,18 @@ service cloud.firestore {
         && newData.status == oldData.status
         && (!('createdAt' in oldData) || newData.createdAt == oldData.createdAt)
         && newData.diff(oldData).affectedKeys().hasOnly([
-          'phone', 'address', 'emergencyContact', 'mustChangePassword', 'updatedAt'
+          'phone', 'address', 'emergencyContact', 'mustChangePassword', 'photoDataUrl', 'updatedAt'
         ])
         && (!newData.diff(oldData).affectedKeys().hasAny(['phone']) || (newData.phone is string && newData.phone.size() <= 24))
         && (!newData.diff(oldData).affectedKeys().hasAny(['address']) || (newData.address is string && newData.address.size() <= 240))
         && (!newData.diff(oldData).affectedKeys().hasAny(['emergencyContact']) || (newData.emergencyContact is string && newData.emergencyContact.size() <= 120))
         && (!newData.diff(oldData).affectedKeys().hasAny(['mustChangePassword']) || newData.mustChangePassword is bool)
+        && (!newData.diff(oldData).affectedKeys().hasAny(['photoDataUrl']) || (
+          newData.photoDataUrl is string
+          && newData.photoDataUrl.size() >= 30
+          && newData.photoDataUrl.size() <= 45000
+          && newData.photoDataUrl.matches('^data:image/(jpeg|jpg|png|webp);base64,[A-Za-z0-9+/=]+$')
+        ))
         && isNonEmptyString(newData.updatedAt, 40);
     }
 
