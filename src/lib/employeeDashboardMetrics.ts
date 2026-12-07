@@ -307,3 +307,139 @@ export function computeEmployeeMonthlyIncentiveMetric(params: {
 export function formatDailyDateFull(dateIso: string | null): string {
   return dateIso ? formatShortDate(dateIso) : '';
 }
+
+export interface CommissionDailyPoint {
+  dateIso: string;
+  label: string;
+  incentivePaise: number;
+  incentiveRupees: number;
+  saleAmtPaise: number;
+  qty: number;
+  isPeak: boolean;
+}
+
+export interface CommissionSlabPoint {
+  key: 'slab1' | 'slab2' | 'slab3';
+  label: string;
+  incentivePaise: number;
+  incentiveRupees: number;
+  saleAmtPaise: number;
+  qty: number;
+  sharePct: number;
+}
+
+export interface EmployeeCommissionChartData {
+  dailySeries: CommissionDailyPoint[];
+  slabSeries: CommissionSlabPoint[];
+  totalCommissionPaise: number;
+  avgPerDayPaise: number;
+  peakDayLabel: string | null;
+  peakDayPaise: number;
+  activeDaysCount: number;
+}
+
+/**
+ * Pure, zero-read data builder for Section 2 (Commission Chart).
+ * Aggregates daily commission points chronologically (merging same-day branch splits)
+ * and builds the 3-slab commission breakdown from already-loaded state.
+ */
+export function buildEmployeeCommissionChartData(params: {
+  monthDailyRecords: PublishedIncentive[];
+  selectedMonthAgg: MonthlyEmployeeAggregate | null;
+  slabLabels: { slab1: string; slab2: string; slab3: string };
+}): EmployeeCommissionChartData {
+  const byDate = new Map<
+    string,
+    { incentivePaise: number; saleAmtPaise: number; qty: number }
+  >();
+
+  for (const rec of params.monthDailyRecords) {
+    if (rec.status !== 'PUBLISHED') continue;
+    const norm = normalizeRecordPeriod(rec);
+    const d = norm.periodStart;
+    if (!d) continue;
+    const prev = byDate.get(d) || { incentivePaise: 0, saleAmtPaise: 0, qty: 0 };
+    byDate.set(d, {
+      incentivePaise: prev.incentivePaise + (rec.totalPaise || 0),
+      saleAmtPaise: prev.saleAmtPaise + (rec.totalSaleAmtPaise || 0),
+      qty: Math.round((prev.qty + (rec.totalSaleQty || 0)) * 100) / 100,
+    });
+  }
+
+  const sortedDates = Array.from(byDate.keys()).sort((a, b) => a.localeCompare(b));
+  let peakDayPaise = 0;
+  let peakDayLabel: string | null = null;
+
+  for (const dateIso of sortedDates) {
+    const val = byDate.get(dateIso)!;
+    if (val.incentivePaise > peakDayPaise) {
+      peakDayPaise = val.incentivePaise;
+      peakDayLabel = formatCompactDayMonth(dateIso);
+    }
+  }
+
+  const dailySeries: CommissionDailyPoint[] = sortedDates.map((dateIso) => {
+    const val = byDate.get(dateIso)!;
+    return {
+      dateIso,
+      label: formatCompactDayMonth(dateIso),
+      incentivePaise: val.incentivePaise,
+      incentiveRupees: Math.round(val.incentivePaise) / 100,
+      saleAmtPaise: val.saleAmtPaise,
+      qty: val.qty,
+      isPeak: peakDayPaise > 0 && val.incentivePaise === peakDayPaise,
+    };
+  });
+
+  const s1 = params.selectedMonthAgg?.component1TotalPaise || 0;
+  const s2 = params.selectedMonthAgg?.component2TotalPaise || 0;
+  const s3 = params.selectedMonthAgg?.component3TotalPaise || 0;
+  const slabTotalPositive = Math.max(0, s1) + Math.max(0, s2) + Math.max(0, s3);
+
+  const slabSeries: CommissionSlabPoint[] = [
+    {
+      key: 'slab1',
+      label: params.slabLabels.slab1,
+      incentivePaise: s1,
+      incentiveRupees: Math.round(s1) / 100,
+      saleAmtPaise: params.selectedMonthAgg?.saleAmt1TotalPaise || 0,
+      qty: params.selectedMonthAgg?.saleQty1Total || 0,
+      sharePct: slabTotalPositive > 0 ? Math.round((Math.max(0, s1) / slabTotalPositive) * 100) : 0,
+    },
+    {
+      key: 'slab2',
+      label: params.slabLabels.slab2,
+      incentivePaise: s2,
+      incentiveRupees: Math.round(s2) / 100,
+      saleAmtPaise: params.selectedMonthAgg?.saleAmt2TotalPaise || 0,
+      qty: params.selectedMonthAgg?.saleQty2Total || 0,
+      sharePct: slabTotalPositive > 0 ? Math.round((Math.max(0, s2) / slabTotalPositive) * 100) : 0,
+    },
+    {
+      key: 'slab3',
+      label: params.slabLabels.slab3,
+      incentivePaise: s3,
+      incentiveRupees: Math.round(s3) / 100,
+      saleAmtPaise: params.selectedMonthAgg?.saleAmt3TotalPaise || 0,
+      qty: params.selectedMonthAgg?.saleQty3Total || 0,
+      sharePct: slabTotalPositive > 0 ? Math.round((Math.max(0, s3) / slabTotalPositive) * 100) : 0,
+    },
+  ];
+
+  const dailySumPaise = dailySeries.reduce((acc, p) => acc + p.incentivePaise, 0);
+  const totalCommissionPaise = params.selectedMonthAgg?.grandTotalPaise ?? dailySumPaise;
+  const activeDaysCount = dailySeries.length || params.selectedMonthAgg?.publishedDaysCount || 0;
+  const avgPerDayPaise =
+    dailySeries.length > 0 ? Math.round(dailySumPaise / dailySeries.length) : 0;
+
+  return {
+    dailySeries,
+    slabSeries,
+    totalCommissionPaise,
+    avgPerDayPaise,
+    peakDayLabel,
+    peakDayPaise,
+    activeDaysCount,
+  };
+}
+

@@ -92,6 +92,7 @@ import {
   requiresMandatoryEmployeeSelfie,
 } from '../../lib/departmentLeaderboardEngine';
 import {
+  buildEmployeeCommissionChartData,
   buildEmployeeRankCardModel,
   computeEmployeeDailyIncentiveMetric,
   computeEmployeeMonthlyIncentiveMetric,
@@ -122,6 +123,7 @@ import { PWAInstallButton } from '../common/PWAInstallButton';
 import { ToastStack, useToastQueue } from '../common/ToastStack';
 import { BranchManagerFloorView } from './BranchManagerFloorView';
 import { DepartmentLeaderboardCard } from './DepartmentLeaderboardCard';
+import { EmployeeCommissionChart } from './EmployeeCommissionChart';
 import { EmployeeSettingsTab } from './EmployeeSettingsTab';
 import { MandatorySelfieGate, SelfieCaptureWidget } from './MandatorySelfieGate';
 import { SalarySlipFullList, SalarySlipHomeCard } from './SalarySlipSection';
@@ -1345,6 +1347,16 @@ export function EmployeePortal() {
     monthDailyRecords,
   });
 
+  const commissionChartData = buildEmployeeCommissionChartData({
+    monthDailyRecords,
+    selectedMonthAgg,
+    slabLabels: { slab1: t.slab1, slab2: t.slab2, slab3: t.slab3 },
+  });
+
+  const sortedMonthDailyRecords = [...monthDailyRecords].sort((a, b) =>
+    normalizeRecordPeriod(b).periodStart.localeCompare(normalizeRecordPeriod(a).periodStart),
+  );
+
   const targetAchievedSalePaise = targetMonthAgg?.totalSaleAmtPaise || 0;
   const targetAchievedSaleQty = targetMonthAgg?.totalSaleQty || 0;
   const targetBaselineSalePaise = targetBaselineAgg?.totalSaleAmtPaise || 0;
@@ -1647,790 +1659,57 @@ export function EmployeePortal() {
                   </div>
                 )}
 
-                {/* Priority Top Performance Summary: Strictly Ordered 1. Ranking -> 2. Daily Incentive -> 3. Monthly Total */}
-                <section
-                  aria-label={isMr ? 'प्रमुख कामगिरी सारांश' : 'Priority Performance Summary'}
-                  data-testid="employee-priority-kpis"
-                  className="space-y-3"
-                >
-                  <div className="flex items-center justify-between gap-3">
-                    <div className="min-w-0">
-                      <h2 className="text-sm font-semibold text-[#0F1F3D] tracking-tight">
-                        {isMr ? 'तुमची कामगिरी सारांश' : 'Performance Snapshot'}
-                      </h2>
-                      <p className="text-xs text-slate-500">
-                        {selectedMonth
-                          ? `${formatMonthLabel(selectedMonth)} · ${employeeProfile!.branchName}`
-                          : employeeProfile!.branchName}
-                      </p>
-                    </div>
-                    {availableMonths.length > 1 && (
-                      <select
-                        aria-label={isMr ? 'महिना निवडा' : 'Select performance month'}
-                        value={selectedMonth}
-                        onChange={(e) => setSelectedMonth(e.target.value)}
-                        className="h-9 px-3 rounded-xl bg-white border border-slate-200 text-xs font-semibold text-[#0F1F3D] focus:outline-none focus:ring-2 focus:ring-[#0F1F3D]/20 cursor-pointer shrink-0"
-                      >
-                        {availableMonths.map((m) => (
-                          <option key={m} value={m}>
-                            {formatMonthLabel(m)}
-                          </option>
-                        ))}
-                      </select>
-                    )}
+                {/* Compact Month Switcher Bar (Updates all 4 dashboard sections simultaneously) */}
+                <div className="flex items-center justify-between gap-3">
+                  <div className="min-w-0">
+                    <p className="text-xs font-medium text-slate-500">
+                      {selectedMonth
+                        ? `${formatMonthLabel(selectedMonth)} · ${employeeProfile!.branchName}`
+                        : employeeProfile!.branchName}
+                    </p>
                   </div>
-
-                  <div className="grid grid-cols-1 md:grid-cols-3 gap-3.5 sm:gap-4">
-                    {/* CARD 1 (FIRST / TOP PRIORITY): Employee Ranking */}
-                    <article
-                      data-testid="kpi-card-ranking"
-                      role="button"
-                      tabIndex={0}
-                      onClick={() => {
-                        document
-                          .getElementById('department-leaderboard-section')
-                          ?.scrollIntoView({ behavior: 'smooth' });
-                      }}
-                      onKeyDown={(e) => {
-                        if (e.key === 'Enter' || e.key === ' ') {
-                          e.preventDefault();
-                          document
-                            .getElementById('department-leaderboard-section')
-                            ?.scrollIntoView({ behavior: 'smooth' });
-                        }
-                      }}
-                      className="relative overflow-hidden rounded-2xl bg-[#0F1F3D] text-white border border-[#0F1F3D] p-4 sm:p-5 flex flex-col justify-between gap-3 cursor-pointer transition-transform duration-150 hover:-translate-y-0.5 focus-visible:outline-2 focus-visible:outline-[#B8923A] focus-visible:outline-offset-2 shadow-xs"
+                  {availableMonths.length > 1 && (
+                    <select
+                      aria-label={isMr ? 'महिना निवडा' : 'Select dashboard month'}
+                      value={selectedMonth}
+                      onChange={(e) => setSelectedMonth(e.target.value)}
+                      className="h-9 px-3 rounded-xl bg-white border border-slate-200 text-xs font-semibold text-[#0F1F3D] focus:outline-none focus:ring-2 focus:ring-[#0F1F3D]/20 cursor-pointer shrink-0"
                     >
-                      <div className="absolute top-0 inset-x-0 h-[3px] bg-gradient-to-r from-[#B8923A] via-[#DFC27D] to-[#B8923A]" />
-                      <div className="flex items-start justify-between gap-3">
-                        <div className="min-w-0">
-                          <p className="text-xs font-medium text-[#DFC27D]">
-                            {isMr ? 'कर्मचारी रँकिंग' : 'Employee Ranking'}
-                          </p>
-                          <div className="mt-1.5 flex items-baseline gap-2 flex-wrap">
-                            <p className="text-3xl sm:text-[32px] font-bold font-mono tabular-nums tracking-tight leading-none text-white">
-                              {rankCardModel.rank !== null ? `#${rankCardModel.rank}` : '—'}
-                            </p>
-                            {rankCardModel.rank !== null && rankCardModel.totalParticipants > 0 && (
-                              <span className="text-xs font-medium text-slate-300 tabular-nums">
-                                {isMr
-                                  ? `${rankCardModel.totalParticipants} पैकी रँक ${rankCardModel.rank}`
-                                  : `Rank ${rankCardModel.rank} out of ${rankCardModel.totalParticipants}`}
-                                {rankCardModel.tied ? (isMr ? ' (संयुक्त)' : ' (Tied)') : ''}
-                              </span>
-                            )}
-                          </div>
-                        </div>
-                        <div className="w-10 h-10 rounded-xl bg-white/10 border border-[#DFC27D]/35 text-[#DFC27D] flex items-center justify-center shrink-0">
-                          {rankCardModel.rank === 1 ? (
-                            <Trophy className="w-5 h-5" />
-                          ) : rankCardModel.isTopThree ? (
-                            <Medal className="w-5 h-5" />
-                          ) : (
-                            <Award className="w-5 h-5" />
-                          )}
-                        </div>
-                      </div>
-
-                      <div className="pt-2.5 border-t border-white/10 flex items-center justify-between gap-2 text-xs text-slate-300">
-                        <span className="truncate">
-                          {isMr ? rankCardModel.scopeLabelMr : rankCardModel.scopeLabelEn}
-                        </span>
-                        {rankCardModel.rank === null && (
-                          <span className="text-[11px] text-[#DFC27D] shrink-0">
-                            {rankCardModel.hasPublishedRank
-                              ? isMr
-                                ? 'अद्याप विक्री नाही'
-                                : 'No sales yet'
-                              : isMr
-                                ? 'प्रतीक्षेत'
-                                : 'Pending'}
-                          </span>
-                        )}
-                      </div>
-                    </article>
-
-                    {/* CARD 2 (SECOND): Today's / Daily Incentive */}
-                    <article
-                      data-testid="kpi-card-daily-incentive"
-                      className="rounded-2xl bg-white border border-slate-200/90 p-4 sm:p-5 flex flex-col justify-between gap-3 shadow-2xs"
-                    >
-                      <div className="flex items-start justify-between gap-3">
-                        <div className="min-w-0">
-                          <p className="text-xs font-medium text-slate-500 truncate">
-                            {dailyIncentiveModel.hasDailyRecord && dailyIncentiveModel.shortDateLabel
-                              ? dailyIncentiveModel.isToday
-                                ? isMr
-                                  ? `आजचे इन्सेंटिव्ह (${dailyIncentiveModel.shortDateLabel})`
-                                  : `Today's Incentive (${dailyIncentiveModel.shortDateLabel})`
-                                : isMr
-                                  ? `दैनिक इन्सेंटिव्ह (${dailyIncentiveModel.shortDateLabel})`
-                                  : `Daily Incentive (${dailyIncentiveModel.shortDateLabel})`
-                              : isMr
-                                ? 'दैनिक इन्सेंटिव्ह'
-                                : "Today's / Daily Incentive"}
-                          </p>
-                          <p className="mt-1.5 text-2xl sm:text-[28px] font-bold font-mono tabular-nums tracking-tight leading-none text-[#0F1F3D]">
-                            {formatCleanINRFromPaise(dailyIncentiveModel.amountPaise)}
-                          </p>
-                        </div>
-                        <div className="w-10 h-10 rounded-xl bg-[#B8923A]/12 text-[#9A7625] flex items-center justify-center shrink-0">
-                          <Calendar className="w-5 h-5" />
-                        </div>
-                      </div>
-
-                      <div className="pt-2.5 border-t border-slate-100 flex items-center justify-between gap-2 text-xs text-slate-500">
-                        <span className="truncate">
-                          {dailyIncentiveModel.hasDailyRecord
-                            ? dailyIncentiveModel.isToday
-                              ? isMr
-                                ? 'आजच्या शीटनुसार कमाई'
-                                : "Earned on today's sheet"
-                              : isMr
-                                ? 'शेवटचा अपलोड केलेला दिवस'
-                                : 'Latest uploaded working day'
-                            : isMr
-                              ? 'अद्याप दैनिक शीट अपलोड नाही'
-                              : 'No daily sheet uploaded yet'}
-                        </span>
-                        {dailyIncentiveModel.saleAmtPaise > 0 && (
-                          <span className="font-mono tabular-nums text-[11px] font-medium text-slate-600 shrink-0">
-                            {t.saleLabel}: {formatCleanINRFromPaise(dailyIncentiveModel.saleAmtPaise)}
-                          </span>
-                        )}
-                      </div>
-                    </article>
-
-                    {/* CARD 3 (THIRD): Monthly Total Incentive */}
-                    <article
-                      data-testid="kpi-card-monthly-incentive"
-                      className="rounded-2xl bg-white border border-slate-200/90 p-4 sm:p-5 flex flex-col justify-between gap-3 shadow-2xs"
-                    >
-                      <div className="flex items-start justify-between gap-3">
-                        <div className="min-w-0">
-                          <p className="text-xs font-medium text-slate-500 truncate">
-                            {selectedMonth
-                              ? isMr
-                                ? `मासिक एकूण इन्सेंटिव्ह (${formatMonthLabel(selectedMonth)})`
-                                : `Monthly Total Incentive (${formatMonthLabel(selectedMonth)})`
-                              : isMr
-                                ? 'मासिक एकूण इन्सेंटिव्ह'
-                                : 'Monthly Total Incentive'}
-                          </p>
-                          <p className="mt-1.5 text-2xl sm:text-[28px] font-bold font-mono tabular-nums tracking-tight leading-none text-[#0F1F3D]">
-                            {formatCleanINRFromPaise(monthlyIncentiveModel.totalPaise)}
-                          </p>
-                        </div>
-                        <div className="w-10 h-10 rounded-xl bg-[#0F1F3D]/[0.07] text-[#0F1F3D] flex items-center justify-center shrink-0">
-                          <Wallet className="w-5 h-5 text-[#1E3A5F]" />
-                        </div>
-                      </div>
-
-                      <div className="pt-2.5 border-t border-slate-100 flex items-center justify-between gap-2 text-xs text-slate-500">
-                        <span className="truncate">
-                          {monthlyIncentiveModel.activeDaysCount > 0
-                            ? isMr
-                              ? `${monthlyIncentiveModel.activeDaysCount} सक्रिय दिवसांमधून`
-                              : `Across ${monthlyIncentiveModel.activeDaysCount} active ${
-                                  monthlyIncentiveModel.activeDaysCount === 1 ? 'day' : 'days'
-                                }`
-                            : monthlyIncentiveModel.sourceType === 'MONTHLY_RECORD'
-                              ? isMr
-                                ? 'मासिक फायनल शीटनुसार'
-                                : 'Final monthly statement'
-                              : isMr
-                                ? 'अद्याप नोंदी नाहीत'
-                                : 'No incentive days yet'}
-                        </span>
-                        {prevMonth && previousMonthPaise > 0 && (
-                          <span
-                            className={`font-mono tabular-nums text-[11px] font-semibold shrink-0 inline-flex items-center gap-0.5 ${
-                              momDelta.diff >= 0 ? 'text-emerald-700' : 'text-red-700'
-                            }`}
-                          >
-                            {momDelta.diff >= 0 ? '+' : ''}
-                            {momDelta.pct}%
-                          </span>
-                        )}
-                      </div>
-                    </article>
-                  </div>
-                </section>
-
-                {/* Feature #7: Multi-Month Performance Streak Badge */}
-                {ownStreakInfo && ownStreakInfo.consecutiveTargetMetMonths >= 2 && (
-                  <div className="px-4 py-3 rounded-2xl bg-gradient-to-r from-[#FDF8EC] via-amber-50 to-emerald-50 border border-[#B8923A]/45 flex items-center justify-between gap-3">
-                    <div className="flex items-center gap-2.5 min-w-0">
-                      <div className="w-8 h-8 rounded-xl bg-[#0F1F3D] text-[#DFC27D] flex items-center justify-center shrink-0">
-                        <Flame className="w-4 h-4" />
-                      </div>
-                      <div className="min-w-0">
-                        <p className="text-xs font-bold text-[#0F1F3D]">
-                          {ownStreakInfo.badge === 'STAR_PERFORMER'
-                            ? isMr
-                              ? `स्टार परफॉर्मर · सलग ${ownStreakInfo.consecutiveTargetMetMonths} महिने सातत्य!`
-                              : `Star Performer · ${ownStreakInfo.consecutiveTargetMetMonths}-Month Consistency Streak!`
-                            : isMr
-                              ? `उत्कृष्ट सातत्य · सलग ${ownStreakInfo.consecutiveTargetMetMonths} महिने प्रगती`
-                              : `Rising Streak · ${ownStreakInfo.consecutiveTargetMetMonths} Consecutive Months Strong`}
-                        </p>
-                        <p className="text-[11px] text-slate-600">
-                          {isMr
-                            ? 'तुमच्या सातत्यपूर्ण विक्री कामगिरीबद्दल अभिनंदन!'
-                            : 'Congratulations on maintaining consistent top sales momentum!'}
-                        </p>
-                      </div>
-                    </div>
-                    <Award className="w-5 h-5 text-[#B8923A] shrink-0" />
-                  </div>
-                )}
-
-                {/* Feature #6: Read-Only My Active Advances & Loans Card */}
-                {activeOwnLoans.length > 0 && (
-                  <div className="bg-white border border-slate-200/90 rounded-2xl p-4 shadow-2xs space-y-2.5">
-                    <div className="flex items-center justify-between">
-                      <h3 className="text-xs font-bold text-[#0F1F3D] flex items-center gap-1.5">
-                        <Wallet className="w-4 h-4 text-[#B8923A]" />
-                        {isMr ? 'माझे अ‍ॅडव्हान्स / लोन (EMI ट्रॅकर)' : 'My Active Advances & Loans'}
-                      </h3>
-                      <span className="text-[11px] font-mono font-semibold text-amber-800">
-                        {isMr ? 'शिल्लक' : 'Balance'}:{' '}
-                        {formatINRFromPaise(
-                          activeOwnLoans.reduce((s, l) => s + l.remainingBalancePaise, 0),
-                        )}
-                      </span>
-                    </div>
-                    <div className="divide-y divide-slate-100">
-                      {activeOwnLoans.map((loan) => (
-                        <div
-                          key={loan.loanId}
-                          className="py-2 first:pt-0 last:pb-0 flex items-center justify-between gap-3 text-xs"
-                        >
-                          <div className="min-w-0">
-                            <p className="font-semibold text-slate-800">
-                              {loan.loanType.replace('_', ' ')} · {loan.paidInstallments}/
-                              {loan.totalInstallments} EMIs
-                            </p>
-                            <p className="text-[11px] text-slate-500">
-                              {isMr ? 'मासिक EMI' : 'Monthly EMI'}:{' '}
-                              <span className="font-mono font-medium text-[#0F1F3D]">
-                                {formatINRFromPaise(loan.monthlyEmiPaise)}
-                              </span>
-                            </p>
-                          </div>
-                          <div className="text-right shrink-0">
-                            <p className="font-mono font-bold text-amber-800">
-                              {formatINRFromPaise(loan.remainingBalancePaise)}
-                            </p>
-                            <p className="text-[10px] text-slate-500">
-                              {isMr ? 'शिल्लक रक्कम' : 'Remaining'}
-                            </p>
-                          </div>
-                        </div>
+                      {availableMonths.map((m) => (
+                        <option key={m} value={m}>
+                          {formatMonthLabel(m)}
+                        </option>
                       ))}
-                    </div>
-                  </div>
-                )}
-
-                {/* Combined Monthly Take-Home Summary Banner (when Salary Slip is published) */}
-                {(selectedMonthSalarySlip || salarySlips[0]) && (
-                  <div className="bg-gradient-to-r from-[#0F1F3D] via-[#162B50] to-[#1E3A5F] text-white rounded-2xl p-4 sm:p-5 border border-[#B8923A]/40 shadow-xs flex flex-col sm:flex-row sm:items-center justify-between gap-4">
-                    <div className="space-y-1">
-                      <p className="text-[11px] font-semibold tracking-wide text-[#DFC27D] uppercase">
-                        {isMr
-                          ? `एकूण मासिक उत्पन्न (${formatMonthLabel((selectedMonthSalarySlip || salarySlips[0]).monthKey)})`
-                          : `Total Monthly Earnings (${formatMonthLabel((selectedMonthSalarySlip || salarySlips[0]).monthKey)})`}
-                      </p>
-                      <p className="text-2xl sm:text-3xl font-mono tabular-nums font-bold text-white">
-                        {formatINRFromPaise(
-                          (selectedMonthSalarySlip || salarySlips[0]).netPayablePaise +
-                            ((selectedMonthSalarySlip || salarySlips[0]).monthKey === selectedMonth
-                              ? netPayablePaise
-                              : 0),
-                        )}
-                      </p>
-                      <p className="text-xs text-slate-200 font-mono">
-                        {isMr ? 'निव्वळ पगार' : 'Net Salary'}:{' '}
-                        <strong className="text-[#DFC27D]">
-                          {formatINRFromPaise(
-                            (selectedMonthSalarySlip || salarySlips[0]).netPayablePaise,
-                          )}
-                        </strong>
-                        {((selectedMonthSalarySlip || salarySlips[0]).monthKey === selectedMonth
-                          ? netPayablePaise
-                          : 0) > 0 && (
-                          <>
-                            {' '}
-                            + {isMr ? 'निव्वळ इन्सेंटिव्ह' : 'Net Incentive'}:{' '}
-                            <strong className="text-emerald-300">
-                              {formatINRFromPaise(netPayablePaise)}
-                            </strong>
-                          </>
-                        )}
-                      </p>
-                    </div>
-                    <div className="flex flex-wrap items-center gap-2 shrink-0">
-                      <button
-                        type="button"
-                        onClick={() => {
-                          setStatementsSubView('salary');
-                          setActiveTab('statements');
-                        }}
-                        className="min-h-[40px] px-3.5 rounded-xl bg-[#B8923A] hover:bg-[#A6812F] text-[#0F1F3D] text-xs font-bold cursor-pointer transition-colors"
-                      >
-                        {isMr ? 'सर्व पगार स्लिप्स पहा' : 'View Salary Slips'}
-                      </button>
-                    </div>
-                  </div>
-                )}
-
-                {/* Monthly Salary Slip Quick Card right at the top of Home for instant access */}
-                <SalarySlipHomeCard
-                  slip={selectedMonthSalarySlip}
-                  allSlips={salarySlips}
-                  monthKey={selectedMonth}
-                  isMr={isMr}
-                  onSelectMonth={(mk) => setSelectedMonth(mk)}
-                  onRaiseQuery={handleRaiseSalarySlipQuery}
-                  onViewAllSlips={() => {
-                    setStatementsSubView('salary');
-                    setActiveTab('statements');
-                  }}
-                />
-
-                {/* Executive Top Summary Strip: All-Time Published + Previous Month */}
-                <div className="grid grid-cols-2 gap-3 sm:gap-4">
-                  <div className="bg-white border border-slate-200/90 rounded-2xl p-3.5 sm:p-4 shadow-2xs">
-                    <div className="flex items-center justify-between gap-2">
-                      <p className="text-[11px] font-medium text-slate-500 truncate">
-                        {t.allTimeIncentive}
-                      </p>
-                      <Award className="w-4 h-4 text-[#B8923A] shrink-0" />
-                    </div>
-                    <p className="text-lg sm:text-xl font-bold text-[#0F1F3D] mt-1.5">
-                      <AnimatedCounter value={allTimePublishedPaise} mode="paise" />
-                    </p>
-                    <p className="text-[11px] text-slate-400 mt-0.5 truncate">
-                      {safeMonthlyHistory.length} {t.activeMonthsLabel}
-                    </p>
-                  </div>
-
-                  <div className="bg-white border border-slate-200/90 rounded-2xl p-3.5 sm:p-4 shadow-2xs">
-                    <div className="flex items-center justify-between gap-2">
-                      <p className="text-[11px] font-medium text-slate-500 truncate">
-                        {prevMonth ? `${t.previousMonthLabel} · ${formatMonthLabel(prevMonth)}` : t.previousMonthLabel}
-                      </p>
-                      <Calendar className="w-4 h-4 text-[#1E3A5F] shrink-0" />
-                    </div>
-                    <p className="text-lg sm:text-xl font-bold text-[#0F1F3D] mt-1.5">
-                      <AnimatedCounter value={previousMonthPaise} mode="paise" />
-                    </p>
-                    <button
-                      type="button"
-                      onClick={() => setActiveTab('reports')}
-                      className="text-[11px] font-semibold text-[#1E3A5F] hover:underline mt-0.5 cursor-pointer"
-                    >
-                      {isMr ? 'आलेख पहा →' : 'View Reports →'}
-                    </button>
-                  </div>
+                    </select>
+                  )}
                 </div>
 
-                <div className="grid grid-cols-1 lg:grid-cols-12 gap-4 sm:gap-6 items-start">
-                  {/* Monthly Net Incentive Hero Card (Corporate Navy + Gold) */}
-                  <section className="lg:col-span-7 bg-[#0F1F3D] text-white rounded-2xl p-5 sm:p-6 space-y-5 relative overflow-hidden shadow-xs">
-                    <div className="absolute top-0 inset-x-0 h-1 bg-gradient-to-r from-[#B8923A] via-[#DFC27D] to-[#B8923A]" />
-
-                    {/* Row 1: Month Selector + MoM Delta */}
-                    <div className="flex items-center justify-between gap-3">
-                      <div className="flex items-center gap-2 min-w-0">
-                        {availableMonths.length > 1 ? (
-                          <select
-                            aria-label="Select incentive month"
-                            value={selectedMonth}
-                            onChange={(e) => setSelectedMonth(e.target.value)}
-                            className="h-9 px-3 rounded-xl bg-white/10 border border-white/15 text-xs font-semibold text-white focus:outline-none focus:ring-2 focus:ring-[#DFC27D]/50 cursor-pointer"
-                          >
-                            {availableMonths.map((m) => (
-                              <option key={m} value={m} className="text-slate-900">
-                                {formatMonthLabel(m)}
-                              </option>
-                            ))}
-                          </select>
-                        ) : (
-                          <span className="text-xs font-semibold text-[#DFC27D]">
-                            {selectedMonth ? formatMonthLabel(selectedMonth) : t.noPublishedYet}
-                          </span>
-                        )}
-                      </div>
-
-                      {prevMonth && (
-                        <div className="text-right shrink-0">
-                          <span
-                            className={`inline-flex items-center gap-1 text-xs font-semibold font-mono tabular-nums ${
-                              momDelta.diff >= 0 ? 'text-emerald-300' : 'text-red-300'
-                            }`}
-                          >
-                            {momDelta.diff >= 0 ? (
-                              <TrendingUp className="w-3.5 h-3.5" />
-                            ) : (
-                              <TrendingDown className="w-3.5 h-3.5" />
-                            )}
-                            <span>
-                              {momDelta.diff >= 0 ? '+' : ''}
-                              {momDelta.pct}%
-                            </span>
-                          </span>
-                          <p className="text-[10px] text-slate-300 leading-tight mt-0.5">
-                            {t.vsMonth} {formatMonthLabel(prevMonth)}
-                          </p>
-                        </div>
-                      )}
+                {/* ========================================================= */}
+                {/* 1) CATEGORY-WISE WINNERS                                  */}
+                {/* ========================================================= */}
+                <section
+                  id="department-leaderboard-section"
+                  data-testid="employee-section-category-winners"
+                  aria-label={isMr ? 'विभागानुसार विजेते' : 'Category-Wise Winners'}
+                  className="space-y-3"
+                >
+                  <div className="flex items-center justify-between gap-2">
+                    <div className="flex items-center gap-2 min-w-0">
+                      <Trophy className="w-4 h-4 text-[#B8923A] shrink-0" />
+                      <h2 className="text-sm sm:text-base font-bold text-[#0F1F3D] tracking-tight truncate">
+                        {isMr ? '01. विभागानुसार विजेते' : '01. Category-Wise Winners'}
+                      </h2>
                     </div>
-
-                    {/* Row 2: Main KPI Figure */}
-                    <div>
-                      <p className="text-xs text-[#DFC27D] font-medium">{t.monthlyIncentive}</p>
-                      <p className="text-3xl sm:text-4xl font-bold tracking-tight text-white mt-1">
-                        <AnimatedCounter value={netPayablePaise} mode="paise" />
-                      </p>
-                      {selectedMonthAdjNetPaise !== 0 && (
-                        <p className="text-[11px] font-mono tabular-nums text-slate-200 mt-1.5">
-                          {t.grossIncentive}: {formatINRFromPaise(grossIncentivePaise)} ·{' '}
-                          {t.adjustments}: {selectedMonthAdjNetPaise > 0 ? '+' : ''}
-                          {formatINRFromPaise(selectedMonthAdjNetPaise)}
-                        </p>
-                      )}
-                      <p className="text-[11px] text-slate-300 mt-1">
-                        {selectedMonthAgg?.sourceType === 'MONTHLY_RECORD'
-                          ? t.sourceMonthly
-                          : selectedMonthAgg?.sourceType === 'DAILY_AGGREGATE'
-                            ? `${t.sourceDailyPrefix} ${selectedMonthAgg.publishedDaysCount} ${t.sourceDailySuffix}`
-                            : t.sourceNoData}
-                      </p>
-                    </div>
-
-                    {/* Row 3: Aligned 2-Column Sale & Qty Strip */}
-                    <div className="grid grid-cols-2 gap-3 rounded-xl bg-white/[0.07] border border-white/10 p-3.5">
-                      <div>
-                        <p className="text-[11px] text-slate-300">{t.totalSale}</p>
-                        <p className="text-sm sm:text-base font-bold font-mono tabular-nums text-white mt-0.5">
-                          {formatINRFromPaise(achievedSalePaise)}
-                        </p>
-                      </div>
-                      <div className="border-l border-white/10 pl-3.5">
-                        <p className="text-[11px] text-slate-300">{t.totalQty}</p>
-                        <p className="text-sm sm:text-base font-bold font-mono tabular-nums text-white mt-0.5">
-                          {formatQty(achievedSaleQty)}
-                        </p>
-                      </div>
-                    </div>
-
-                    {/* Row 4: 3 Incentive Slabs */}
-                    <div className="rounded-xl bg-white/[0.05] border border-white/10 divide-y divide-white/10 sm:divide-y-0 sm:grid sm:grid-cols-3 sm:divide-x">
-                      {heroSlabs.map((slab) => (
-                        <div
-                          key={slab.label}
-                          className="px-3.5 py-2.5 flex items-center justify-between gap-3 sm:block"
-                        >
-                          <div className="min-w-0">
-                            <p className="text-xs text-slate-200 font-medium truncate">
-                              {slab.label}
-                            </p>
-                            <p className="text-[11px] font-mono tabular-nums text-slate-300/80 mt-0.5">
-                              {t.saleLabel}: {formatINRFromPaise(slab.sale)} · {t.qtyLabel}:{' '}
-                              {formatQty(slab.qty)}
-                            </p>
-                          </div>
-                          <p className="text-sm sm:text-base font-mono tabular-nums font-semibold text-[#DFC27D] shrink-0 sm:mt-1.5">
-                            {formatINRFromPaise(slab.inc)}
-                          </p>
-                        </div>
-                      ))}
-                    </div>
-
-                    {/* Row 5: Primary Mobile-Friendly PDF CTA */}
-                    {selectedMonthAgg && selectedMonthAgg.sourceType !== 'NO_DATA' && (
-                      <button
-                        type="button"
-                        onClick={handleDownloadMonthlyPdf}
-                        className="w-full sm:w-auto h-11 px-4 rounded-xl bg-[#B8923A] hover:bg-[#A6812F] active:scale-[0.985] text-[#0F1F3D] text-xs sm:text-sm font-bold inline-flex items-center justify-center gap-2 transition-all cursor-pointer shadow-xs"
-                      >
-                        <FileDown className="w-4 h-4" />
-                        <span>{t.downloadPdfSlip}</span>
-                      </button>
+                    {rankCardModel.rank !== null && rankCardModel.totalParticipants > 0 && (
+                      <span className="text-xs font-mono tabular-nums font-semibold text-[#9A7625] shrink-0">
+                        {isMr
+                          ? `तुमची रँक: #${rankCardModel.rank} / ${rankCardModel.totalParticipants}`
+                          : `Your Rank: #${rankCardModel.rank} / ${rankCardModel.totalParticipants}`}
+                      </span>
                     )}
-                  </section>
-
-                  {/* Right Column: Payout Status & Sales Target Cards */}
-                  <div className="lg:col-span-5 space-y-4">
-                    {/* Payout Status Card */}
-                    <section className="bg-white border border-slate-200/90 rounded-2xl p-4 sm:p-5 space-y-3 shadow-2xs">
-                      <div className="flex items-center justify-between gap-3">
-                        <div className="flex items-center gap-2 min-w-0">
-                          <Wallet className="w-4 h-4 text-[#B8923A] shrink-0" />
-                          <h2 className="text-sm font-semibold text-[#0F1F3D] truncate">
-                            {selectedMonth
-                              ? `${t.payoutStatusTitle} · ${formatMonthLabel(selectedMonth)}`
-                              : t.payoutStatusTitle}
-                          </h2>
-                        </div>
-                        <span
-                          className={`text-xs font-bold shrink-0 ${
-                            selectedMonthPayout?.status === 'PAID'
-                              ? 'text-emerald-700'
-                              : selectedMonthPayout?.status === 'APPROVED'
-                                ? 'text-[#1E3A5F]'
-                                : 'text-amber-700'
-                          }`}
-                        >
-                          {payoutStatusLabel}
-                        </span>
-                      </div>
-
-                      <div className="text-xs text-slate-600 space-y-2">
-                        <div className="flex items-center justify-between gap-2">
-                          <span>{t.netPayable}</span>
-                          <span className="font-mono tabular-nums font-bold text-sm text-[#0F1F3D]">
-                            {formatINRFromPaise(netPayablePaise)}
-                          </span>
-                        </div>
-                        {selectedMonthPayout?.status === 'PAID' ? (
-                          <div className="text-[11px] font-mono text-slate-600 pt-2 border-t border-slate-100 space-y-0.5">
-                            <p>
-                              {t.payoutMode}: {selectedMonthPayout.paymentMode || '—'}
-                              {selectedMonthPayout.paymentReference
-                                ? ` · ${t.payoutRef}: ${selectedMonthPayout.paymentReference}`
-                                : ''}
-                            </p>
-                            {selectedMonthPayout.paidAt && (
-                              <p className="text-slate-500">
-                                {t.payoutDate}:{' '}
-                                {formatShortDate(selectedMonthPayout.paidAt.slice(0, 10))}
-                              </p>
-                            )}
-                          </div>
-                        ) : selectedMonthPayout?.status === 'APPROVED' ? (
-                          <p className="text-[11px] text-[#1E3A5F] pt-2 border-t border-slate-100">
-                            {isMr
-                              ? 'अकाउंट्सकडून पेआउट मंजूर झाले आहे; लवकरच रक्कम जमा होईल.'
-                              : 'Approved by accounts; payout disbursement is in progress.'}
-                          </p>
-                        ) : (
-                          <p className="text-[11px] text-slate-500 pt-2 border-t border-slate-100">
-                            {t.payoutNotSettled}
-                          </p>
-                        )}
-                      </div>
-
-                      {selectedMonthAdjustments.length > 0 && (
-                        <div className="pt-2.5 border-t border-slate-100 space-y-1.5">
-                          <p className="text-[11px] font-semibold text-slate-700">
-                            {t.adjustmentsSectionTitle} {formatMonthLabel(selectedMonth)}
-                          </p>
-                          {selectedMonthAdjustments.map((adj) => {
-                            const isBonus = adj.type === 'BONUS';
-                            return (
-                              <div
-                                key={adj.adjustmentId}
-                                className="flex items-start justify-between gap-3 text-xs"
-                              >
-                                <span className="text-slate-600 leading-snug">
-                                  {adj.type.replace('_', ' ')} — {adj.reason}
-                                </span>
-                                <span
-                                  className={`font-mono tabular-nums font-semibold shrink-0 ${
-                                    isBonus ? 'text-emerald-700' : 'text-red-700'
-                                  }`}
-                                >
-                                  {isBonus ? '+' : '-'}
-                                  {formatINRFromPaise(adj.amountPaise)}
-                                </span>
-                              </div>
-                            );
-                          })}
-                        </div>
-                      )}
-                    </section>
-
-                    {/* Monthly Sales Target Progress Card (Live Sync with Admin Branch Targets) */}
-                    <section className="bg-white border border-slate-200/90 rounded-2xl p-4 sm:p-5 space-y-3.5 shadow-2xs">
-                      <div className="flex items-center justify-between gap-2">
-                        <div className="flex items-center gap-2 min-w-0">
-                          <Target className="w-4 h-4 text-[#B8923A] shrink-0" />
-                          <div className="min-w-0">
-                            <h2 className="text-sm font-semibold text-[#0F1F3D] truncate">
-                              {t.targetTitle}
-                            </h2>
-                            {selectedMonthTarget && (
-                              <p className="text-[11px] text-slate-500">
-                                {selectedMonthTarget.scope === 'EMPLOYEE'
-                                  ? t.targetPersonalScope
-                                  : t.targetBranchScope}{' '}
-                                · {formatMonthLabel(selectedMonthTarget.monthKey)}
-                              </p>
-                            )}
-                          </div>
-                        </div>
-
-                        {relevantTargetMonths.length > 1 ? (
-                          <select
-                            aria-label="Select target month"
-                            value={activeTargetMonth}
-                            onChange={(e) => setSelectedTargetMonth(e.target.value)}
-                            className="h-7 px-2 rounded-lg border border-slate-200 bg-slate-50 text-[11px] font-semibold text-[#0F1F3D] cursor-pointer"
-                          >
-                            {relevantTargetMonths.map((mk) => (
-                              <option key={mk} value={mk}>
-                                {formatMonthLabel(mk)}
-                              </option>
-                            ))}
-                          </select>
-                        ) : selectedMonthTarget ? (
-                          <span
-                            className={`text-[11px] font-bold px-2 py-0.5 rounded-md shrink-0 ${
-                              targetProgress.status === 'ACHIEVED'
-                                ? 'bg-emerald-50 text-emerald-700'
-                                : targetProgress.status === 'ON_TRACK'
-                                  ? 'bg-[#0F1F3D]/[0.07] text-[#0F1F3D]'
-                                  : 'bg-[#B8923A]/15 text-[#9A7625]'
-                            }`}
-                          >
-                            {targetStatusBadgeLabel}
-                          </span>
-                        ) : null}
-                      </div>
-
-                      {selectedMonthTarget ? (
-                        <div className="space-y-3">
-                          {/* Last Month Baseline & Growth % Comparison Strip */}
-                          {selectedMonthTarget.scope === 'EMPLOYEE' &&
-                            targetBaselineSalePaise > 0 && (
-                              <div className="rounded-xl bg-[#F8FAFC] border border-slate-200/80 px-3 py-2 flex items-center justify-between gap-2 text-[11px]">
-                                <span className="text-slate-600">
-                                  {t.targetLastMonth} ({formatMonthLabel(targetBaselineMonth)}):{' '}
-                                  <strong className="font-mono text-slate-800">
-                                    {formatINRFromPaise(targetBaselineSalePaise)}
-                                  </strong>
-                                </span>
-                                {targetGrowthPct !== null && (
-                                  <span className="font-mono font-bold text-[#9A7625] shrink-0">
-                                    {targetGrowthPct >= 0 ? '+' : ''}
-                                    {targetGrowthPct}%
-                                  </span>
-                                )}
-                              </div>
-                            )}
-
-                          {/* Sale Progress Bar */}
-                          {selectedMonthTarget.targetSaleAmtPaise > 0 && (
-                            <div className="space-y-2">
-                              <div className="flex items-baseline justify-between gap-2">
-                                <span className="text-xs font-medium text-slate-600">
-                                  {t.totalSale}
-                                </span>
-                                <span
-                                  className={`text-sm font-mono tabular-nums font-bold ${
-                                    targetProgress.salePct >= 100
-                                      ? 'text-emerald-700'
-                                      : 'text-[#0F1F3D]'
-                                  }`}
-                                >
-                                  {targetProgress.salePct}% {t.targetAchieved}
-                                </span>
-                              </div>
-                              <div className="h-2.5 w-full bg-slate-100 rounded-full overflow-hidden">
-                                <div
-                                  className={`h-full rounded-full transition-all duration-500 ${
-                                    targetProgress.salePct >= 100
-                                      ? 'bg-emerald-600'
-                                      : 'bg-gradient-to-r from-[#0F1F3D] to-[#B8923A]'
-                                  }`}
-                                  style={{
-                                    width: `${Math.min(100, Math.max(targetProgress.salePct > 0 ? 3 : 0, targetProgress.salePct))}%`,
-                                  }}
-                                />
-                              </div>
-
-                              {/* 3-Column Target / Achieved / Remaining Breakdown */}
-                              <div className="grid grid-cols-3 gap-2 pt-1 text-center">
-                                <div className="rounded-lg bg-slate-50 border border-slate-200/70 px-2 py-2">
-                                  <p className="text-[10px] text-slate-500 font-medium">
-                                    {t.targetGoalLabel}
-                                  </p>
-                                  <p className="text-[11px] sm:text-xs font-mono tabular-nums font-bold text-[#0F1F3D] mt-0.5 truncate">
-                                    {formatINRFromPaise(selectedMonthTarget.targetSaleAmtPaise)}
-                                  </p>
-                                </div>
-                                <div className="rounded-lg bg-slate-50 border border-slate-200/70 px-2 py-2">
-                                  <p className="text-[10px] text-slate-500 font-medium">
-                                    {t.targetAchievedLabel}
-                                  </p>
-                                  <p className="text-[11px] sm:text-xs font-mono tabular-nums font-bold text-emerald-700 mt-0.5 truncate">
-                                    {formatINRFromPaise(targetAchievedSalePaise)}
-                                  </p>
-                                </div>
-                                <div className="rounded-lg bg-slate-50 border border-slate-200/70 px-2 py-2">
-                                  <p className="text-[10px] text-slate-500 font-medium">
-                                    {t.targetRemaining}
-                                  </p>
-                                  <p className="text-[11px] sm:text-xs font-mono tabular-nums font-bold text-[#9A7625] mt-0.5 truncate">
-                                    {targetProgress.remainingSalePaise === 0
-                                      ? '₹0.00'
-                                      : formatINRFromPaise(targetProgress.remainingSalePaise)}
-                                  </p>
-                                </div>
-                              </div>
-                            </div>
-                          )}
-
-                          {/* Optional Sale Qty Progress Bar */}
-                          {selectedMonthTarget.targetSaleQty > 0 && (
-                            <div className="pt-2 border-t border-slate-100 space-y-1.5">
-                              <div className="flex items-center justify-between gap-2 text-[11px]">
-                                <span className="text-slate-600 font-medium">
-                                  {t.targetQtyProgress}
-                                </span>
-                                <span className="font-mono tabular-nums font-semibold text-[#0F1F3D]">
-                                  {formatQty(targetAchievedSaleQty)} /{' '}
-                                  {formatQty(selectedMonthTarget.targetSaleQty)} (
-                                  {targetProgress.qtyPct}%)
-                                </span>
-                              </div>
-                              <div className="h-1.5 w-full bg-slate-100 rounded-full overflow-hidden">
-                                <div
-                                  className={`h-full rounded-full transition-all duration-500 ${
-                                    targetProgress.qtyPct >= 100
-                                      ? 'bg-emerald-600'
-                                      : 'bg-[#1E3A5F]'
-                                  }`}
-                                  style={{
-                                    width: `${Math.min(100, Math.max(targetProgress.qtyPct > 0 ? 3 : 0, targetProgress.qtyPct))}%`,
-                                  }}
-                                />
-                              </div>
-                            </div>
-                          )}
-
-                          {/* Companion Branch Target Note (when employee has personal target + branch target also exists) */}
-                          {personalMonthTarget && branchMonthTarget && (
-                            <div className="pt-2 border-t border-slate-100 flex items-center justify-between gap-2 text-[11px] text-slate-500">
-                              <span>
-                                {t.targetBranchGoalNote} ({branchMonthTarget.branchName})
-                              </span>
-                              <span className="font-mono font-semibold text-slate-700">
-                                {formatINRFromPaise(branchMonthTarget.targetSaleAmtPaise)}
-                              </span>
-                            </div>
-                          )}
-                        </div>
-                      ) : (
-                        <p className="text-xs text-slate-500">{t.targetNoTarget}</p>
-                      )}
-                    </section>
                   </div>
 
-                  {/* 5-Department Cross-Branch Top-3 Sales Leaderboard + Own Personal Rank */}
-                  <div id="department-leaderboard-section" className="lg:col-span-12">
+                  {selectedMonth ? (
                     <DepartmentLeaderboardCard
                       monthKey={selectedMonth}
                       departmentId={employeeProfile?.departmentId}
@@ -2440,55 +1719,203 @@ export function EmployeePortal() {
                       personalRank={deptRank}
                       isMr={isMr}
                     />
-                  </div>
-
-                  {/* 12-Branch Birthdays, Personal Wishing Card & Colleague Wishes */}
-                  {employeeProfile && (
-                    <div id="staff-birthdays-section" className="lg:col-span-12">
-                      <StaffBirthdaysSection
-                        currentEmployee={employeeProfile}
-                        profiles={birthdayProfiles}
-                        receivedWishes={receivedBirthdayWishes}
-                        sentWishes={sentBirthdayWishes}
-                        isMr={isMr}
-                        onOpenMyCard={() => setBirthdayCardOpen(true)}
-                      />
+                  ) : (
+                    <div className="bg-white border border-slate-200/90 rounded-2xl p-5 text-center text-xs text-slate-500">
+                      {isMr
+                        ? 'सध्याच्या महिन्याचे विभागानुसार विजेते अद्याप प्रसिद्ध झालेले नाहीत.'
+                        : 'Category-wise winners will appear once this month is published.'}
                     </div>
                   )}
+                </section>
 
-                  {/* Latest Published Statement Card */}
-                  <section className="lg:col-span-12 bg-white border border-slate-200/90 rounded-2xl overflow-hidden shadow-2xs">
-                    <div className="px-4 sm:px-5 py-3.5 border-b border-slate-100 flex items-center justify-between gap-2">
-                      <h2 className="text-sm font-semibold text-[#0F1F3D]">{t.latestStatement}</h2>
-                      <button
-                        type="button"
-                        onClick={() => setActiveTab('statements')}
-                        className="min-h-[36px] px-2.5 rounded-lg text-xs font-semibold text-[#1E3A5F] hover:bg-slate-100 cursor-pointer transition-colors"
-                      >
-                        {t.viewAll}
-                      </button>
+                {/* ========================================================= */}
+                {/* 2) COMMISSION CHART                                       */}
+                {/* ========================================================= */}
+                <section
+                  data-testid="employee-section-commission-chart"
+                  aria-label={isMr ? 'कमिशन चार्ट' : 'Commission Chart'}
+                  className="space-y-3"
+                >
+                  <div className="flex items-center justify-between gap-2">
+                    <div className="flex items-center gap-2 min-w-0">
+                      <BarChart3 className="w-4 h-4 text-[#B8923A] shrink-0" />
+                      <h2 className="text-sm sm:text-base font-bold text-[#0F1F3D] tracking-tight truncate">
+                        {isMr ? '02. कमिशन चार्ट' : '02. Commission Chart'}
+                      </h2>
+                    </div>
+                    <button
+                      type="button"
+                      onClick={() => setActiveTab('reports')}
+                      className="text-xs font-semibold text-[#1E3A5F] hover:underline shrink-0 cursor-pointer"
+                    >
+                      {isMr ? 'पूर्ण अहवाल →' : 'Full Reports →'}
+                    </button>
+                  </div>
+
+                  <EmployeeCommissionChart
+                    monthKey={selectedMonth}
+                    data={commissionChartData}
+                    isMr={isMr}
+                    saleLabel={t.saleLabel}
+                    qtyLabel={t.qtyLabel}
+                  />
+                </section>
+
+                {/* ========================================================= */}
+                {/* 3) DAILY INCENTIVE EARNED                                 */}
+                {/* ========================================================= */}
+                <section
+                  data-testid="employee-section-daily-incentive"
+                  aria-label={isMr ? 'दैनिक इन्सेंटिव्ह कमाई' : 'Daily Incentive Earned'}
+                  className="space-y-3"
+                >
+                  <div className="flex items-center justify-between gap-2">
+                    <div className="flex items-center gap-2 min-w-0">
+                      <Calendar className="w-4 h-4 text-[#B8923A] shrink-0" />
+                      <h2 className="text-sm sm:text-base font-bold text-[#0F1F3D] tracking-tight truncate">
+                        {isMr ? '03. दैनिक इन्सेंटिव्ह कमाई' : '03. Daily Incentive Earned'}
+                      </h2>
+                    </div>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setStatementsSubView('incentives');
+                        setActiveTab('statements');
+                      }}
+                      className="text-xs font-semibold text-[#1E3A5F] hover:underline shrink-0 cursor-pointer"
+                    >
+                      {t.viewAll} →
+                    </button>
+                  </div>
+
+                  {/* Highlight: Today's / Latest Working Day Earned Incentive */}
+                  <div
+                    data-testid="kpi-card-daily-incentive"
+                    className="bg-white border border-slate-200/90 rounded-2xl overflow-hidden shadow-2xs"
+                  >
+                    <div className="p-4 sm:p-5 bg-gradient-to-r from-[#0F1F3D] to-[#162B50] text-white flex flex-col sm:flex-row sm:items-center justify-between gap-4 relative">
+                      <div className="absolute top-0 inset-x-0 h-[3px] bg-gradient-to-r from-[#B8923A] via-[#DFC27D] to-[#B8923A]" />
+                      <div className="min-w-0">
+                        <p className="text-xs font-medium text-[#DFC27D]">
+                          {dailyIncentiveModel.hasDailyRecord && dailyIncentiveModel.shortDateLabel
+                            ? dailyIncentiveModel.isToday
+                              ? isMr
+                                ? `आजची दैनिक इन्सेंटिव्ह कमाई (${dailyIncentiveModel.shortDateLabel})`
+                                : `Today's Incentive Earned (${dailyIncentiveModel.shortDateLabel})`
+                              : isMr
+                                ? `दैनिक इन्सेंटिव्ह कमाई (${dailyIncentiveModel.shortDateLabel})`
+                                : `Daily Incentive Earned (${dailyIncentiveModel.shortDateLabel})`
+                            : isMr
+                              ? 'दैनिक इन्सेंटिव्ह कमाई'
+                              : 'Daily Incentive Earned'}
+                        </p>
+                        <p className="mt-1.5 text-2xl sm:text-3xl font-bold font-mono tabular-nums tracking-tight text-white">
+                          {formatCleanINRFromPaise(dailyIncentiveModel.amountPaise)}
+                        </p>
+                        <p className="mt-1 text-xs text-slate-300">
+                          {dailyIncentiveModel.hasDailyRecord
+                            ? dailyIncentiveModel.isToday
+                              ? isMr
+                                ? 'आजच्या शीटनुसार कमाई'
+                                : "Earned on today's sheet"
+                              : isMr
+                                ? 'शेवटचा अपलोड केलेला कार्यरत दिवस'
+                                : 'Latest uploaded working day'
+                            : isMr
+                              ? 'या महिन्यात अद्याप दैनिक शीट अपलोड झालेली नाही.'
+                              : 'No daily sheet uploaded for this month yet.'}
+                          {dailyIncentiveModel.saleAmtPaise > 0
+                            ? ` · ${t.saleLabel}: ${formatCleanINRFromPaise(dailyIncentiveModel.saleAmtPaise)}`
+                            : ''}
+                        </p>
+                      </div>
+
+                      {latestRecord && (
+                        <button
+                          type="button"
+                          onClick={() => handleDownloadRecordPdf(latestRecord)}
+                          className="min-h-[40px] px-3.5 rounded-xl bg-[#B8923A] hover:bg-[#A6812F] text-[#0F1F3D] text-xs font-bold inline-flex items-center justify-center gap-1.5 shrink-0 cursor-pointer transition-colors self-start sm:self-center"
+                        >
+                          <FileDown className="w-3.5 h-3.5" />
+                          <span>{t.downloadPdfSlip}</span>
+                        </button>
+                      )}
                     </div>
 
-                    {latestRecord ? (
+                    {/* Recent Daily Entries Table / List */}
+                    {sortedMonthDailyRecords.length > 0 ? (
+                      <div className="divide-y divide-slate-100">
+                        {sortedMonthDailyRecords.slice(0, 5).map((rec) => {
+                          const norm = normalizeRecordPeriod(rec);
+                          return (
+                            <div
+                              key={rec.recordId}
+                              className="px-4 sm:px-5 py-3 flex items-center justify-between gap-3 hover:bg-slate-50/70 transition-colors"
+                            >
+                              <div className="min-w-0">
+                                <p className="text-sm font-semibold text-[#0F1F3D] leading-snug">
+                                  {formatShortDate(norm.periodStart)}
+                                </p>
+                                <p className="text-xs text-slate-500 mt-0.5 truncate font-mono tabular-nums">
+                                  {rec.branchName} · {t.saleLabel}:{' '}
+                                  {formatCleanINRFromPaise(rec.totalSaleAmtPaise || 0)} ·{' '}
+                                  {t.qtyLabel}: {formatQty(rec.totalSaleQty || 0)}
+                                </p>
+                              </div>
+                              <div className="flex items-center gap-2.5 shrink-0">
+                                <p className="text-sm sm:text-base font-bold font-mono tabular-nums text-[#0F1F3D]">
+                                  {formatCleanINRFromPaise(rec.totalPaise)}
+                                </p>
+                                <button
+                                  type="button"
+                                  onClick={() => handleDownloadRecordPdf(rec)}
+                                  aria-label={`${t.downloadPdfSlip} ${formatShortDate(norm.periodStart)}`}
+                                  title={t.downloadPdfSlip}
+                                  className="min-h-[36px] min-w-[36px] rounded-lg border border-slate-200 hover:bg-slate-100 text-[#0F1F3D] inline-flex items-center justify-center cursor-pointer transition-colors"
+                                >
+                                  <FileDown className="w-3.5 h-3.5 text-[#B8923A]" />
+                                </button>
+                              </div>
+                            </div>
+                          );
+                        })}
+                        {sortedMonthDailyRecords.length > 5 && (
+                          <div className="px-4 sm:px-5 py-2.5 bg-slate-50/70 text-center">
+                            <button
+                              type="button"
+                              onClick={() => {
+                                setStatementsSubView('incentives');
+                                setActiveTab('statements');
+                              }}
+                              className="text-xs font-semibold text-[#1E3A5F] hover:underline cursor-pointer"
+                            >
+                              {isMr
+                                ? `सर्व ${sortedMonthDailyRecords.length} दैनिक नोंदी पहा →`
+                                : `View all ${sortedMonthDailyRecords.length} daily entries →`}
+                            </button>
+                          </div>
+                        )}
+                      </div>
+                    ) : latestRecord ? (
                       <StatementRecordCard
                         rec={latestRecord}
                         t={t}
                         onDownloadPdf={handleDownloadRecordPdf}
                       />
                     ) : (
-                      <p className="text-sm text-slate-500 px-5 py-8 text-center">
+                      <p className="text-xs text-slate-500 px-5 py-6 text-center">
                         {t.noPublishedYet}
                       </p>
                     )}
-                  </section>
+                  </div>
 
-                  {/* Custom Period Statements */}
+                  {/* Custom Period Statements (if any) */}
                   {partitioned.customPeriodRecords.length > 0 && (
-                    <section className="lg:col-span-12 bg-white border border-slate-200/90 rounded-2xl overflow-hidden shadow-2xs">
+                    <div className="bg-white border border-slate-200/90 rounded-2xl overflow-hidden shadow-2xs">
                       <div className="px-4 sm:px-5 py-3 border-b border-slate-100">
-                        <h2 className="text-sm font-semibold text-[#0F1F3D]">
+                        <h3 className="text-xs font-semibold text-[#0F1F3D]">
                           {t.customStatementsTitle}
-                        </h2>
+                        </h3>
                       </div>
                       <div className="divide-y divide-slate-100">
                         {partitioned.customPeriodRecords.slice(0, 4).map((rec) => (
@@ -2500,52 +1927,653 @@ export function EmployeePortal() {
                           />
                         ))}
                       </div>
-                    </section>
+                    </div>
+                  )}
+                </section>
+
+                {/* ========================================================= */}
+                {/* 4) SALARY & MONTHLY INCENTIVE                             */}
+                {/* ========================================================= */}
+                <section
+                  data-testid="employee-section-salary-monthly"
+                  aria-label={isMr ? 'पगार आणि मासिक इन्सेंटिव्ह' : 'Salary and Monthly Incentive'}
+                  className="space-y-4"
+                >
+                  <div className="flex items-center justify-between gap-2">
+                    <div className="flex items-center gap-2 min-w-0">
+                      <Wallet className="w-4 h-4 text-[#B8923A] shrink-0" />
+                      <h2 className="text-sm sm:text-base font-bold text-[#0F1F3D] tracking-tight truncate">
+                        {isMr ? '04. पगार आणि मासिक इन्सेंटिव्ह' : '04. Salary & Monthly Incentive'}
+                      </h2>
+                    </div>
+                    {selectedMonth && (
+                      <span className="text-xs font-medium text-slate-500 shrink-0">
+                        {formatMonthLabel(selectedMonth)}
+                      </span>
+                    )}
+                  </div>
+
+                  {/* Combined Monthly Take-Home Summary Banner (when Salary Slip is published) */}
+                  {(selectedMonthSalarySlip || salarySlips[0]) && (
+                    <div className="bg-gradient-to-r from-[#0F1F3D] via-[#162B50] to-[#1E3A5F] text-white rounded-2xl p-4 sm:p-5 border border-[#B8923A]/40 shadow-xs flex flex-col sm:flex-row sm:items-center justify-between gap-4">
+                      <div className="space-y-1">
+                        <p className="text-xs font-semibold text-[#DFC27D]">
+                          {isMr
+                            ? `एकूण मासिक उत्पन्न (${formatMonthLabel((selectedMonthSalarySlip || salarySlips[0]).monthKey)})`
+                            : `Total Monthly Take-Home (${formatMonthLabel((selectedMonthSalarySlip || salarySlips[0]).monthKey)})`}
+                        </p>
+                        <p className="text-2xl sm:text-3xl font-mono tabular-nums font-bold text-white">
+                          {formatINRFromPaise(
+                            (selectedMonthSalarySlip || salarySlips[0]).netPayablePaise +
+                              ((selectedMonthSalarySlip || salarySlips[0]).monthKey === selectedMonth
+                                ? netPayablePaise
+                                : 0),
+                          )}
+                        </p>
+                        <p className="text-xs text-slate-200 font-mono tabular-nums">
+                          {isMr ? 'निव्वळ पगार' : 'Net Salary'}:{' '}
+                          <strong className="text-[#DFC27D]">
+                            {formatINRFromPaise(
+                              (selectedMonthSalarySlip || salarySlips[0]).netPayablePaise,
+                            )}
+                          </strong>
+                          {((selectedMonthSalarySlip || salarySlips[0]).monthKey === selectedMonth
+                            ? netPayablePaise
+                            : 0) > 0 && (
+                            <>
+                              {' '}
+                              + {isMr ? 'निव्वळ इन्सेंटिव्ह' : 'Net Incentive'}:{' '}
+                              <strong className="text-emerald-300">
+                                {formatINRFromPaise(netPayablePaise)}
+                              </strong>
+                            </>
+                          )}
+                        </p>
+                      </div>
+                      <div className="flex flex-wrap items-center gap-2 shrink-0">
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setStatementsSubView('salary');
+                            setActiveTab('statements');
+                          }}
+                          className="min-h-[40px] px-3.5 rounded-xl bg-[#B8923A] hover:bg-[#A6812F] text-[#0F1F3D] text-xs font-bold cursor-pointer transition-colors"
+                        >
+                          {isMr ? 'सर्व पगार स्लिप्स पहा' : 'View Salary Slips'}
+                        </button>
+                      </div>
+                    </div>
                   )}
 
-                  {/* Publish Notifications */}
-                  {notifications.length > 0 && (
-                    <section
-                      id="staff-alerts-section"
-                      className="lg:col-span-12 bg-white border border-slate-200/90 rounded-2xl overflow-hidden shadow-2xs"
+                  {/* Monthly Salary Slip Quick Card */}
+                  <SalarySlipHomeCard
+                    slip={selectedMonthSalarySlip}
+                    allSlips={salarySlips}
+                    monthKey={selectedMonth}
+                    isMr={isMr}
+                    onSelectMonth={(mk) => setSelectedMonth(mk)}
+                    onRaiseQuery={handleRaiseSalarySlipQuery}
+                    onViewAllSlips={() => {
+                      setStatementsSubView('salary');
+                      setActiveTab('statements');
+                    }}
+                  />
+
+                  {/* Monthly Incentive Breakdown + Payout Status + Sales Target */}
+                  <div className="grid grid-cols-1 lg:grid-cols-12 gap-4 sm:gap-5 items-start">
+                    {/* Monthly Net Incentive Hero Card */}
+                    <div
+                      data-testid="kpi-card-monthly-incentive"
+                      className="lg:col-span-7 bg-[#0F1F3D] text-white rounded-2xl p-5 sm:p-6 space-y-5 relative overflow-hidden shadow-xs"
                     >
-                      <div className="px-4 sm:px-5 py-3.5 border-b border-slate-100">
-                        <h2 className="text-sm font-semibold text-[#0F1F3D]">{t.recentAlerts}</h2>
+                      <div className="absolute top-0 inset-x-0 h-1 bg-gradient-to-r from-[#B8923A] via-[#DFC27D] to-[#B8923A]" />
+
+                      {/* Row 1: Month Label + MoM Delta */}
+                      <div className="flex items-center justify-between gap-3">
+                        <span className="text-xs font-semibold text-[#DFC27D]">
+                          {selectedMonth ? formatMonthLabel(selectedMonth) : t.noPublishedYet}
+                          {monthlyIncentiveModel.activeDaysCount > 0
+                            ? isMr
+                              ? ` · ${monthlyIncentiveModel.activeDaysCount} सक्रिय दिवस`
+                              : ` · Across ${monthlyIncentiveModel.activeDaysCount} active ${
+                                  monthlyIncentiveModel.activeDaysCount === 1 ? 'day' : 'days'
+                                }`
+                            : ''}
+                        </span>
+
+                        {prevMonth && (
+                          <div className="text-right shrink-0">
+                            <span
+                              className={`inline-flex items-center gap-1 text-xs font-semibold font-mono tabular-nums ${
+                                momDelta.diff >= 0 ? 'text-emerald-300' : 'text-red-300'
+                              }`}
+                            >
+                              {momDelta.diff >= 0 ? (
+                                <TrendingUp className="w-3.5 h-3.5" />
+                              ) : (
+                                <TrendingDown className="w-3.5 h-3.5" />
+                              )}
+                              <span>
+                                {momDelta.diff >= 0 ? '+' : ''}
+                                {momDelta.pct}%
+                              </span>
+                            </span>
+                            <p className="text-[10px] text-slate-300 leading-tight mt-0.5">
+                              {t.vsMonth} {formatMonthLabel(prevMonth)}
+                            </p>
+                          </div>
+                        )}
                       </div>
-                      <div className="divide-y divide-slate-100">
-                        {notifications.slice(0, 6).map((n) => (
+
+                      {/* Row 2: Main Monthly Incentive Figure */}
+                      <div>
+                        <p className="text-xs text-[#DFC27D] font-medium">{t.monthlyIncentive}</p>
+                        <p className="text-3xl sm:text-4xl font-bold tracking-tight text-white mt-1">
+                          <AnimatedCounter value={netPayablePaise} mode="paise" />
+                        </p>
+                        {selectedMonthAdjNetPaise !== 0 && (
+                          <p className="text-[11px] font-mono tabular-nums text-slate-200 mt-1.5">
+                            {t.grossIncentive}: {formatINRFromPaise(grossIncentivePaise)} ·{' '}
+                            {t.adjustments}: {selectedMonthAdjNetPaise > 0 ? '+' : ''}
+                            {formatINRFromPaise(selectedMonthAdjNetPaise)}
+                          </p>
+                        )}
+                        <p className="text-[11px] text-slate-300 mt-1">
+                          {selectedMonthAgg?.sourceType === 'MONTHLY_RECORD'
+                            ? t.sourceMonthly
+                            : selectedMonthAgg?.sourceType === 'DAILY_AGGREGATE'
+                              ? `${t.sourceDailyPrefix} ${selectedMonthAgg.publishedDaysCount} ${t.sourceDailySuffix}`
+                              : t.sourceNoData}
+                        </p>
+                      </div>
+
+                      {/* Row 3: Aligned 2-Column Sale & Qty Strip */}
+                      <div className="grid grid-cols-2 gap-3 rounded-xl bg-white/[0.07] border border-white/10 p-3.5">
+                        <div>
+                          <p className="text-[11px] text-slate-300">{t.totalSale}</p>
+                          <p className="text-sm sm:text-base font-bold font-mono tabular-nums text-white mt-0.5">
+                            {formatINRFromPaise(achievedSalePaise)}
+                          </p>
+                        </div>
+                        <div className="border-l border-white/10 pl-3.5">
+                          <p className="text-[11px] text-slate-300">{t.totalQty}</p>
+                          <p className="text-sm sm:text-base font-bold font-mono tabular-nums text-white mt-0.5">
+                            {formatQty(achievedSaleQty)}
+                          </p>
+                        </div>
+                      </div>
+
+                      {/* Row 4: 3 Incentive Slabs */}
+                      <div className="rounded-xl bg-white/[0.05] border border-white/10 divide-y divide-white/10 sm:divide-y-0 sm:grid sm:grid-cols-3 sm:divide-x">
+                        {heroSlabs.map((slab) => (
                           <div
-                            key={n.notificationId}
-                            className="p-4 sm:px-5 flex items-start justify-between gap-3"
+                            key={slab.label}
+                            className="px-3.5 py-2.5 flex items-center justify-between gap-3 sm:block"
                           >
                             <div className="min-w-0">
-                              <p className="text-sm font-semibold text-slate-900 leading-snug">
-                                {n.title}
+                              <p className="text-xs text-slate-200 font-medium truncate">
+                                {slab.label}
                               </p>
-                              <p className="text-xs text-slate-500 mt-0.5 leading-relaxed">
-                                {n.message}
+                              <p className="text-[11px] font-mono tabular-nums text-slate-300/80 mt-0.5">
+                                {t.saleLabel}: {formatINRFromPaise(slab.sale)} · {t.qtyLabel}:{' '}
+                                {formatQty(slab.qty)}
                               </p>
                             </div>
-                            {!n.read ? (
-                              <button
-                                type="button"
-                                onClick={() => handleMarkRead(n.notificationId)}
-                                className="min-h-[38px] px-3 rounded-lg border border-slate-200 text-xs font-medium text-[#0F1F3D] hover:bg-slate-50 inline-flex items-center gap-1 shrink-0 cursor-pointer"
-                              >
-                                <Check className="w-3.5 h-3.5 text-[#B8923A]" />
-                                <span>{t.markRead}</span>
-                              </button>
-                            ) : (
-                              <span className="text-[11px] font-medium text-slate-400 shrink-0 pt-1">
-                                {t.readLabel}
-                              </span>
-                            )}
+                            <p className="text-sm sm:text-base font-mono tabular-nums font-semibold text-[#DFC27D] shrink-0 sm:mt-1.5">
+                              {formatINRFromPaise(slab.inc)}
+                            </p>
                           </div>
                         ))}
                       </div>
-                    </section>
+
+                      {/* Row 5: Primary Mobile-Friendly PDF CTA */}
+                      {selectedMonthAgg && selectedMonthAgg.sourceType !== 'NO_DATA' && (
+                        <button
+                          type="button"
+                          onClick={handleDownloadMonthlyPdf}
+                          className="w-full sm:w-auto h-11 px-4 rounded-xl bg-[#B8923A] hover:bg-[#A6812F] active:scale-[0.985] text-[#0F1F3D] text-xs sm:text-sm font-bold inline-flex items-center justify-center gap-2 transition-all cursor-pointer shadow-xs"
+                        >
+                          <FileDown className="w-4 h-4" />
+                          <span>{t.downloadPdfSlip}</span>
+                        </button>
+                      )}
+                    </div>
+
+                    {/* Right Column: Payout Status & Sales Target Cards */}
+                    <div className="lg:col-span-5 space-y-4">
+                      {/* Payout Status Card */}
+                      <div className="bg-white border border-slate-200/90 rounded-2xl p-4 sm:p-5 space-y-3 shadow-2xs">
+                        <div className="flex items-center justify-between gap-3">
+                          <div className="flex items-center gap-2 min-w-0">
+                            <Wallet className="w-4 h-4 text-[#B8923A] shrink-0" />
+                            <h3 className="text-sm font-semibold text-[#0F1F3D] truncate">
+                              {selectedMonth
+                                ? `${t.payoutStatusTitle} · ${formatMonthLabel(selectedMonth)}`
+                                : t.payoutStatusTitle}
+                            </h3>
+                          </div>
+                          <span
+                            className={`text-xs font-bold shrink-0 ${
+                              selectedMonthPayout?.status === 'PAID'
+                                ? 'text-emerald-700'
+                                : selectedMonthPayout?.status === 'APPROVED'
+                                  ? 'text-[#1E3A5F]'
+                                  : 'text-amber-700'
+                            }`}
+                          >
+                            {payoutStatusLabel}
+                          </span>
+                        </div>
+
+                        <div className="text-xs text-slate-600 space-y-2">
+                          <div className="flex items-center justify-between gap-2">
+                            <span>{t.netPayable}</span>
+                            <span className="font-mono tabular-nums font-bold text-sm text-[#0F1F3D]">
+                              {formatINRFromPaise(netPayablePaise)}
+                            </span>
+                          </div>
+                          {selectedMonthPayout?.status === 'PAID' ? (
+                            <div className="text-[11px] font-mono text-slate-600 pt-2 border-t border-slate-100 space-y-0.5">
+                              <p>
+                                {t.payoutMode}: {selectedMonthPayout.paymentMode || '—'}
+                                {selectedMonthPayout.paymentReference
+                                  ? ` · ${t.payoutRef}: ${selectedMonthPayout.paymentReference}`
+                                  : ''}
+                              </p>
+                              {selectedMonthPayout.paidAt && (
+                                <p className="text-slate-500">
+                                  {t.payoutDate}:{' '}
+                                  {formatShortDate(selectedMonthPayout.paidAt.slice(0, 10))}
+                                </p>
+                              )}
+                            </div>
+                          ) : selectedMonthPayout?.status === 'APPROVED' ? (
+                            <p className="text-[11px] text-[#1E3A5F] pt-2 border-t border-slate-100">
+                              {isMr
+                                ? 'अकाउंट्सकडून पेआउट मंजूर झाले आहे; लवकरच रक्कम जमा होईल.'
+                                : 'Approved by accounts; payout disbursement is in progress.'}
+                            </p>
+                          ) : (
+                            <p className="text-[11px] text-slate-500 pt-2 border-t border-slate-100">
+                              {t.payoutNotSettled}
+                            </p>
+                          )}
+                        </div>
+
+                        {selectedMonthAdjustments.length > 0 && (
+                          <div className="pt-2.5 border-t border-slate-100 space-y-1.5">
+                            <p className="text-[11px] font-semibold text-slate-700">
+                              {t.adjustmentsSectionTitle} {formatMonthLabel(selectedMonth)}
+                            </p>
+                            {selectedMonthAdjustments.map((adj) => {
+                              const isBonus = adj.type === 'BONUS';
+                              return (
+                                <div
+                                  key={adj.adjustmentId}
+                                  className="flex items-start justify-between gap-3 text-xs"
+                                >
+                                  <span className="text-slate-600 leading-snug">
+                                    {adj.type.replace('_', ' ')} — {adj.reason}
+                                  </span>
+                                  <span
+                                    className={`font-mono tabular-nums font-semibold shrink-0 ${
+                                      isBonus ? 'text-emerald-700' : 'text-red-700'
+                                    }`}
+                                  >
+                                    {isBonus ? '+' : '-'}
+                                    {formatINRFromPaise(adj.amountPaise)}
+                                  </span>
+                                </div>
+                              );
+                            })}
+                          </div>
+                        )}
+                      </div>
+
+                      {/* Monthly Sales Target Progress Card */}
+                      <div className="bg-white border border-slate-200/90 rounded-2xl p-4 sm:p-5 space-y-3.5 shadow-2xs">
+                        <div className="flex items-center justify-between gap-2">
+                          <div className="flex items-center gap-2 min-w-0">
+                            <Target className="w-4 h-4 text-[#B8923A] shrink-0" />
+                            <div className="min-w-0">
+                              <h3 className="text-sm font-semibold text-[#0F1F3D] truncate">
+                                {t.targetTitle}
+                              </h3>
+                              {selectedMonthTarget && (
+                                <p className="text-[11px] text-slate-500">
+                                  {selectedMonthTarget.scope === 'EMPLOYEE'
+                                    ? t.targetPersonalScope
+                                    : t.targetBranchScope}{' '}
+                                  · {formatMonthLabel(selectedMonthTarget.monthKey)}
+                                </p>
+                              )}
+                            </div>
+                          </div>
+
+                          {relevantTargetMonths.length > 1 ? (
+                            <select
+                              aria-label="Select target month"
+                              value={activeTargetMonth}
+                              onChange={(e) => setSelectedTargetMonth(e.target.value)}
+                              className="h-7 px-2 rounded-lg border border-slate-200 bg-slate-50 text-[11px] font-semibold text-[#0F1F3D] cursor-pointer"
+                            >
+                              {relevantTargetMonths.map((mk) => (
+                                <option key={mk} value={mk}>
+                                  {formatMonthLabel(mk)}
+                                </option>
+                              ))}
+                            </select>
+                          ) : selectedMonthTarget ? (
+                            <span
+                              className={`text-[11px] font-bold shrink-0 ${
+                                targetProgress.status === 'ACHIEVED'
+                                  ? 'text-emerald-700'
+                                  : targetProgress.status === 'ON_TRACK'
+                                    ? 'text-[#0F1F3D]'
+                                    : 'text-[#9A7625]'
+                              }`}
+                            >
+                              {targetStatusBadgeLabel}
+                            </span>
+                          ) : null}
+                        </div>
+
+                        {selectedMonthTarget ? (
+                          <div className="space-y-3">
+                            {selectedMonthTarget.scope === 'EMPLOYEE' &&
+                              targetBaselineSalePaise > 0 && (
+                                <div className="rounded-xl bg-[#F8FAFC] border border-slate-200/80 px-3 py-2 flex items-center justify-between gap-2 text-[11px]">
+                                  <span className="text-slate-600">
+                                    {t.targetLastMonth} ({formatMonthLabel(targetBaselineMonth)}):{' '}
+                                    <strong className="font-mono text-slate-800">
+                                      {formatINRFromPaise(targetBaselineSalePaise)}
+                                    </strong>
+                                  </span>
+                                  {targetGrowthPct !== null && (
+                                    <span className="font-mono font-bold text-[#9A7625] shrink-0">
+                                      {targetGrowthPct >= 0 ? '+' : ''}
+                                      {targetGrowthPct}%
+                                    </span>
+                                  )}
+                                </div>
+                              )}
+
+                            {selectedMonthTarget.targetSaleAmtPaise > 0 && (
+                              <div className="space-y-2">
+                                <div className="flex items-baseline justify-between gap-2">
+                                  <span className="text-xs font-medium text-slate-600">
+                                    {t.totalSale}
+                                  </span>
+                                  <span
+                                    className={`text-sm font-mono tabular-nums font-bold ${
+                                      targetProgress.salePct >= 100
+                                        ? 'text-emerald-700'
+                                        : 'text-[#0F1F3D]'
+                                    }`}
+                                  >
+                                    {targetProgress.salePct}% {t.targetAchieved}
+                                  </span>
+                                </div>
+                                <div className="h-2.5 w-full bg-slate-100 rounded-full overflow-hidden">
+                                  <div
+                                    className={`h-full rounded-full transition-all duration-500 ${
+                                      targetProgress.salePct >= 100
+                                        ? 'bg-emerald-600'
+                                        : 'bg-gradient-to-r from-[#0F1F3D] to-[#B8923A]'
+                                    }`}
+                                    style={{
+                                      width: `${Math.min(100, Math.max(targetProgress.salePct > 0 ? 3 : 0, targetProgress.salePct))}%`,
+                                    }}
+                                  />
+                                </div>
+
+                                <div className="grid grid-cols-3 gap-2 pt-1 text-center">
+                                  <div className="rounded-lg bg-slate-50 border border-slate-200/70 px-2 py-2">
+                                    <p className="text-[10px] text-slate-500 font-medium">
+                                      {t.targetGoalLabel}
+                                    </p>
+                                    <p className="text-[11px] sm:text-xs font-mono tabular-nums font-bold text-[#0F1F3D] mt-0.5 truncate">
+                                      {formatINRFromPaise(selectedMonthTarget.targetSaleAmtPaise)}
+                                    </p>
+                                  </div>
+                                  <div className="rounded-lg bg-slate-50 border border-slate-200/70 px-2 py-2">
+                                    <p className="text-[10px] text-slate-500 font-medium">
+                                      {t.targetAchievedLabel}
+                                    </p>
+                                    <p className="text-[11px] sm:text-xs font-mono tabular-nums font-bold text-emerald-700 mt-0.5 truncate">
+                                      {formatINRFromPaise(targetAchievedSalePaise)}
+                                    </p>
+                                  </div>
+                                  <div className="rounded-lg bg-slate-50 border border-slate-200/70 px-2 py-2">
+                                    <p className="text-[10px] text-slate-500 font-medium">
+                                      {t.targetRemaining}
+                                    </p>
+                                    <p className="text-[11px] sm:text-xs font-mono tabular-nums font-bold text-[#9A7625] mt-0.5 truncate">
+                                      {targetProgress.remainingSalePaise === 0
+                                        ? '₹0.00'
+                                        : formatINRFromPaise(targetProgress.remainingSalePaise)}
+                                    </p>
+                                  </div>
+                                </div>
+                              </div>
+                            )}
+
+                            {selectedMonthTarget.targetSaleQty > 0 && (
+                              <div className="pt-2 border-t border-slate-100 space-y-1.5">
+                                <div className="flex items-center justify-between gap-2 text-[11px]">
+                                  <span className="text-slate-600 font-medium">
+                                    {t.targetQtyProgress}
+                                  </span>
+                                  <span className="font-mono tabular-nums font-semibold text-[#0F1F3D]">
+                                    {formatQty(targetAchievedSaleQty)} /{' '}
+                                    {formatQty(selectedMonthTarget.targetSaleQty)} (
+                                    {targetProgress.qtyPct}%)
+                                  </span>
+                                </div>
+                                <div className="h-1.5 w-full bg-slate-100 rounded-full overflow-hidden">
+                                  <div
+                                    className={`h-full rounded-full transition-all duration-500 ${
+                                      targetProgress.qtyPct >= 100
+                                        ? 'bg-emerald-600'
+                                        : 'bg-[#1E3A5F]'
+                                    }`}
+                                    style={{
+                                      width: `${Math.min(100, Math.max(targetProgress.qtyPct > 0 ? 3 : 0, targetProgress.qtyPct))}%`,
+                                    }}
+                                  />
+                                </div>
+                              </div>
+                            )}
+
+                            {personalMonthTarget && branchMonthTarget && (
+                              <div className="pt-2 border-t border-slate-100 flex items-center justify-between gap-2 text-[11px] text-slate-500">
+                                <span>
+                                  {t.targetBranchGoalNote} ({branchMonthTarget.branchName})
+                                </span>
+                                <span className="font-mono font-semibold text-slate-700">
+                                  {formatINRFromPaise(branchMonthTarget.targetSaleAmtPaise)}
+                                </span>
+                              </div>
+                            )}
+                          </div>
+                        ) : (
+                          <p className="text-xs text-slate-500">{t.targetNoTarget}</p>
+                        )}
+                      </div>
+                    </div>
+                  </div>
+
+                  {/* All-Time Published + Previous Month Comparison Strip */}
+                  <div className="grid grid-cols-2 gap-3 sm:gap-4">
+                    <div className="bg-white border border-slate-200/90 rounded-2xl p-3.5 sm:p-4 shadow-2xs">
+                      <div className="flex items-center justify-between gap-2">
+                        <p className="text-[11px] font-medium text-slate-500 truncate">
+                          {t.allTimeIncentive}
+                        </p>
+                        <Award className="w-4 h-4 text-[#B8923A] shrink-0" />
+                      </div>
+                      <p className="text-lg sm:text-xl font-bold text-[#0F1F3D] mt-1.5">
+                        <AnimatedCounter value={allTimePublishedPaise} mode="paise" />
+                      </p>
+                      <p className="text-[11px] text-slate-400 mt-0.5 truncate">
+                        {safeMonthlyHistory.length} {t.activeMonthsLabel}
+                      </p>
+                    </div>
+
+                    <div className="bg-white border border-slate-200/90 rounded-2xl p-3.5 sm:p-4 shadow-2xs">
+                      <div className="flex items-center justify-between gap-2">
+                        <p className="text-[11px] font-medium text-slate-500 truncate">
+                          {prevMonth
+                            ? `${t.previousMonthLabel} · ${formatMonthLabel(prevMonth)}`
+                            : t.previousMonthLabel}
+                        </p>
+                        <Calendar className="w-4 h-4 text-[#1E3A5F] shrink-0" />
+                      </div>
+                      <p className="text-lg sm:text-xl font-bold text-[#0F1F3D] mt-1.5">
+                        <AnimatedCounter value={previousMonthPaise} mode="paise" />
+                      </p>
+                      <button
+                        type="button"
+                        onClick={() => setActiveTab('reports')}
+                        className="text-[11px] font-semibold text-[#1E3A5F] hover:underline mt-0.5 cursor-pointer"
+                      >
+                        {isMr ? 'आलेख पहा →' : 'View Reports →'}
+                      </button>
+                    </div>
+                  </div>
+
+                  {/* Read-Only My Active Advances & Loans Card */}
+                  {activeOwnLoans.length > 0 && (
+                    <div className="bg-white border border-slate-200/90 rounded-2xl p-4 shadow-2xs space-y-2.5">
+                      <div className="flex items-center justify-between">
+                        <h3 className="text-xs font-bold text-[#0F1F3D] flex items-center gap-1.5">
+                          <Wallet className="w-4 h-4 text-[#B8923A]" />
+                          {isMr ? 'माझे अ‍ॅडव्हान्स / लोन (EMI ट्रॅकर)' : 'My Active Advances & Loans'}
+                        </h3>
+                        <span className="text-[11px] font-mono font-semibold text-amber-800">
+                          {isMr ? 'शिल्लक' : 'Balance'}:{' '}
+                          {formatINRFromPaise(
+                            activeOwnLoans.reduce((s, l) => s + l.remainingBalancePaise, 0),
+                          )}
+                        </span>
+                      </div>
+                      <div className="divide-y divide-slate-100">
+                        {activeOwnLoans.map((loan) => (
+                          <div
+                            key={loan.loanId}
+                            className="py-2 first:pt-0 last:pb-0 flex items-center justify-between gap-3 text-xs"
+                          >
+                            <div className="min-w-0">
+                              <p className="font-semibold text-slate-800">
+                                {loan.loanType.replace('_', ' ')} · {loan.paidInstallments}/
+                                {loan.totalInstallments} EMIs
+                              </p>
+                              <p className="text-[11px] text-slate-500">
+                                {isMr ? 'मासिक EMI' : 'Monthly EMI'}:{' '}
+                                <span className="font-mono font-medium text-[#0F1F3D]">
+                                  {formatINRFromPaise(loan.monthlyEmiPaise)}
+                                </span>
+                              </p>
+                            </div>
+                            <div className="text-right shrink-0">
+                              <p className="font-mono font-bold text-amber-800">
+                                {formatINRFromPaise(loan.remainingBalancePaise)}
+                              </p>
+                              <p className="text-[10px] text-slate-500">
+                                {isMr ? 'शिल्लक रक्कम' : 'Remaining'}
+                              </p>
+                            </div>
+                          </div>
+                        ))}
+                      </div>
+                    </div>
                   )}
-                </div>
+
+                  {/* Multi-Month Performance Streak Badge */}
+                  {ownStreakInfo && ownStreakInfo.consecutiveTargetMetMonths >= 2 && (
+                    <div className="px-4 py-3 rounded-2xl bg-gradient-to-r from-[#FDF8EC] via-amber-50 to-emerald-50 border border-[#B8923A]/45 flex items-center justify-between gap-3">
+                      <div className="flex items-center gap-2.5 min-w-0">
+                        <div className="w-8 h-8 rounded-xl bg-[#0F1F3D] text-[#DFC27D] flex items-center justify-center shrink-0">
+                          <Flame className="w-4 h-4" />
+                        </div>
+                        <div className="min-w-0">
+                          <p className="text-xs font-bold text-[#0F1F3D]">
+                            {ownStreakInfo.badge === 'STAR_PERFORMER'
+                              ? isMr
+                                ? `स्टार परफॉर्मर · सलग ${ownStreakInfo.consecutiveTargetMetMonths} महिने सातत्य!`
+                                : `Star Performer · ${ownStreakInfo.consecutiveTargetMetMonths}-Month Consistency Streak!`
+                              : isMr
+                                ? `उत्कृष्ट सातत्य · सलग ${ownStreakInfo.consecutiveTargetMetMonths} महिने प्रगती`
+                                : `Rising Streak · ${ownStreakInfo.consecutiveTargetMetMonths} Consecutive Months Strong`}
+                          </p>
+                          <p className="text-[11px] text-slate-600">
+                            {isMr
+                              ? 'तुमच्या सातत्यपूर्ण विक्री कामगिरीबद्दल अभिनंदन!'
+                              : 'Congratulations on maintaining consistent top sales momentum!'}
+                          </p>
+                        </div>
+                      </div>
+                      <Award className="w-5 h-5 text-[#B8923A] shrink-0" />
+                    </div>
+                  )}
+                </section>
+
+                {/* 12-Branch Birthdays, Personal Wishing Card & Colleague Wishes */}
+                {employeeProfile && (
+                  <div id="staff-birthdays-section">
+                    <StaffBirthdaysSection
+                      currentEmployee={employeeProfile}
+                      profiles={birthdayProfiles}
+                      receivedWishes={receivedBirthdayWishes}
+                      sentWishes={sentBirthdayWishes}
+                      isMr={isMr}
+                      onOpenMyCard={() => setBirthdayCardOpen(true)}
+                    />
+                  </div>
+                )}
+
+                {/* Publish Notifications */}
+                {notifications.length > 0 && (
+                  <section
+                    id="staff-alerts-section"
+                    className="bg-white border border-slate-200/90 rounded-2xl overflow-hidden shadow-2xs"
+                  >
+                    <div className="px-4 sm:px-5 py-3.5 border-b border-slate-100">
+                      <h2 className="text-sm font-semibold text-[#0F1F3D]">{t.recentAlerts}</h2>
+                    </div>
+                    <div className="divide-y divide-slate-100">
+                      {notifications.slice(0, 6).map((n) => (
+                        <div
+                          key={n.notificationId}
+                          className="p-4 sm:px-5 flex items-start justify-between gap-3"
+                        >
+                          <div className="min-w-0">
+                            <p className="text-sm font-semibold text-slate-900 leading-snug">
+                              {n.title}
+                            </p>
+                            <p className="text-xs text-slate-500 mt-0.5 leading-relaxed">
+                              {n.message}
+                            </p>
+                          </div>
+                          {!n.read ? (
+                            <button
+                              type="button"
+                              onClick={() => handleMarkRead(n.notificationId)}
+                              className="min-h-[38px] px-3 rounded-lg border border-slate-200 text-xs font-medium text-[#0F1F3D] hover:bg-slate-50 inline-flex items-center gap-1 shrink-0 cursor-pointer"
+                            >
+                              <Check className="w-3.5 h-3.5 text-[#B8923A]" />
+                              <span>{t.markRead}</span>
+                            </button>
+                          ) : (
+                            <span className="text-[11px] font-medium text-slate-400 shrink-0 pt-1">
+                              {t.readLabel}
+                            </span>
+                          )}
+                        </div>
+                      ))}
+                    </div>
+                  </section>
+                )}
               </PageTransition>
             )}
 

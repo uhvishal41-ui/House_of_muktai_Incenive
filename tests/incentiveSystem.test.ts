@@ -7951,32 +7951,50 @@ test('98. Employee Dashboard Top-3 Priority KPI Cards (1. Ranking with ties, 2. 
   assert.equal(todayDaily.isToday, true);
   assert.equal(todayDaily.amountPaise, 125000);
 
-  // 5. Monthly Total Incentive counts unique active working days cleanly (2 unique dates: 05 Dec & 06 Dec)
+  // 5. Commission Chart data builder merges same-day splits, identifies peak day, and builds 3-slab share percentages
+  const { buildEmployeeCommissionChartData } = await import('../src/lib/employeeDashboardMetrics.ts');
+  const aggDec = aggregateEmployeeMonth(dailyRecords, '459', '2026-12');
+  const chartData = buildEmployeeCommissionChartData({
+    monthDailyRecords: dailyRecords,
+    selectedMonthAgg: aggDec,
+    slabLabels: { slab1: 'New', slab2: 'Old', slab3: 'Other' },
+  });
+  assert.equal(chartData.dailySeries.length, 2);
+  assert.equal(chartData.dailySeries[0].dateIso, '2026-12-05');
+  assert.equal(chartData.dailySeries[0].incentivePaise, 80000);
+  assert.equal(chartData.dailySeries[1].dateIso, '2026-12-06');
+  assert.equal(chartData.dailySeries[1].incentivePaise, 125000);
+  assert.equal(chartData.dailySeries[1].isPeak, true);
+  assert.equal(chartData.peakDayPaise, 125000);
+  assert.equal(chartData.slabSeries.length, 3);
+
+  // 6. Monthly Total Incentive counts unique active working days cleanly (2 unique dates: 05 Dec & 06 Dec)
   const monthlyModel = computeEmployeeMonthlyIncentiveMetric({
     selectedMonth: '2026-12',
-    selectedMonthAgg: aggregateEmployeeMonth(dailyRecords, '459', '2026-12'),
+    selectedMonthAgg: aggDec,
     adjustmentsNetPaise: 25000,
     monthDailyRecords: dailyRecords,
   });
   assert.equal(monthlyModel.activeDaysCount, 2);
   assert.equal(monthlyModel.totalPaise, 230000);
 
-  // 6. Strict DOM visual order in EmployeePortal.tsx: Ranking -> Daily Incentive -> Monthly Total, placed above SalarySlipHomeCard
+  // 7. Strict 4-section visual order in EmployeePortal.tsx:
+  //    1) Category-Wise Winners -> 2) Commission Chart -> 3) Daily Incentive Earned -> 4) Salary & Monthly Incentive
   const portalSrc = fs.readFileSync(
     path.resolve(process.cwd(), 'src/components/staff/EmployeePortal.tsx'),
     'utf-8',
   );
-  const idxSection = portalSrc.indexOf('data-testid="employee-priority-kpis"');
-  const idxCard1 = portalSrc.indexOf('data-testid="kpi-card-ranking"');
-  const idxCard2 = portalSrc.indexOf('data-testid="kpi-card-daily-incentive"');
-  const idxCard3 = portalSrc.indexOf('data-testid="kpi-card-monthly-incentive"');
-  const idxSalaryCard = portalSrc.indexOf('<SalarySlipHomeCard');
-  assert.ok(idxSection > 0, 'employee-priority-kpis section must exist');
-  assert.ok(idxCard1 > idxSection, 'Card 1 (Ranking) must be inside priority KPI section');
-  assert.ok(idxCard2 > idxCard1, 'Card 2 (Daily Incentive) must render strictly after Card 1 (Ranking)');
-  assert.ok(idxCard3 > idxCard2, 'Card 3 (Monthly Total) must render strictly after Card 2 (Daily Incentive)');
-  assert.ok(idxSalaryCard > idxCard3, 'All existing sections (including SalarySlipHomeCard) must appear below the 3 priority KPI cards');
-  assert.ok(portalSrc.includes('grid-cols-1 md:grid-cols-3'), 'Responsive grid stacks vertically on mobile and 3-column left-to-right on desktop');
+  const idxSec1 = portalSrc.indexOf('data-testid="employee-section-category-winners"');
+  const idxSec2 = portalSrc.indexOf('data-testid="employee-section-commission-chart"');
+  const idxSec3 = portalSrc.indexOf('data-testid="employee-section-daily-incentive"');
+  const idxSec4 = portalSrc.indexOf('data-testid="employee-section-salary-monthly"');
+  assert.ok(idxSec1 > 0, 'Section 1 (Category-Wise Winners) must exist');
+  assert.ok(idxSec2 > idxSec1, 'Section 2 (Commission Chart) must appear strictly after Section 1 (Category-Wise Winners)');
+  assert.ok(idxSec3 > idxSec2, 'Section 3 (Daily Incentive Earned) must appear strictly after Section 2 (Commission Chart)');
+  assert.ok(idxSec4 > idxSec3, 'Section 4 (Salary & Monthly Incentive) must appear strictly after Section 3 (Daily Incentive Earned)');
+  assert.ok(portalSrc.includes('<DepartmentLeaderboardCard'), 'Category-Wise Winners renders DepartmentLeaderboardCard');
+  assert.ok(portalSrc.includes('<EmployeeCommissionChart'), 'Commission Chart renders EmployeeCommissionChart');
+  assert.ok(portalSrc.includes('<SalarySlipHomeCard'), 'Salary & Monthly Incentive preserves SalarySlipHomeCard');
 });
 
 
