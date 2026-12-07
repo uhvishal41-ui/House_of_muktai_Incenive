@@ -29,6 +29,7 @@ import {
 } from '../../lib/branchReportsEngine';
 import { formatINRFromPaise, formatMonthLabel, getCurrentMonthKeyIST } from '../../lib/format';
 import {
+  downloadCloudDatabaseQuotationPdf,
   downloadCredentialSheetPdf,
   downloadManagementBranchSummaryPdf,
   type BranchSummaryPdfRow,
@@ -392,6 +393,24 @@ export function BranchReportsHub({
                 </option>
               ))}
             </select>
+
+            <button
+              type="button"
+              disabled={busyKey !== null}
+              onClick={() =>
+                runDownload('db-quotation-pdf', 'Cloud Database Upgrade Quotation (PDF)', () =>
+                  downloadCloudDatabaseQuotationPdf({
+                    branchCount: sortedBranches.length || 12,
+                  }),
+                )
+              }
+              className="h-10 px-3.5 rounded-xl border border-slate-300 bg-white hover:bg-slate-50 text-[#0F1F3D] text-sm font-semibold inline-flex items-center gap-2 whitespace-nowrap cursor-pointer disabled:opacity-60 transition-colors"
+            >
+              <FileText className="w-4 h-4 text-[#B8923A] shrink-0" />
+              <span>
+                {busyKey === 'db-quotation-pdf' ? 'Generating PDF...' : 'DB Upgrade Quotation (PDF)'}
+              </span>
+            </button>
 
             <button
               type="button"

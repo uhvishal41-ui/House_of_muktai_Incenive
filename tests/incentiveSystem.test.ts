@@ -7738,4 +7738,247 @@ test('96. Mandatory Employee Login Selfie Profile Photo Gate, Validation & Fires
   assert.ok(portalSrc.includes('<MandatorySelfieGate'));
 });
 
+test('97. Firestore Quota Resilience, Bounded Queries, Persistent Cache & Lazy Admin Tab Loading', async () => {
+  const { FIRESTORE_UPGRADE_CONSOLE_URL, isFirestoreQuotaExceededError } = await import(
+    '../src/lib/firebase.ts'
+  );
+
+  // 1. Quota error detection
+  assert.equal(
+    isFirestoreQuotaExceededError(
+      new Error(
+        "Quota limit exceeded. Cause - Quota exceeded for quota metric 'Free daily read units per project (free tier database)'",
+      ),
+    ),
+    true,
+  );
+  assert.equal(isFirestoreQuotaExceededError({ code: 'resource-exhausted' }), true);
+  assert.equal(isFirestoreQuotaExceededError(new Error('Missing or insufficient permissions.')), false);
+  assert.equal(isFirestoreQuotaExceededError(null), false);
+
+  // 2. Exact Firebase Console upgrade URL for this project + database
+  assert.equal(
+    FIRESTORE_UPGRADE_CONSOLE_URL,
+    'https://console.firebase.google.com/project/annular-anchor-qcxst/firestore/databases/ai-studio-cecf7d7d-5613-4e92-921e-dc6365334d8e/data?openUpgradeDialog=true',
+  );
+
+  // 3. Persistent IndexedDB cache, TTL cache-first helper & cache fallback wired in firebase.ts
+  const firebaseSrc = fs.readFileSync(path.resolve(process.cwd(), 'src/lib/firebase.ts'), 'utf-8');
+  assert.ok(firebaseSrc.includes('persistentLocalCache'));
+  assert.ok(firebaseSrc.includes('getDocsFromCache'));
+  assert.ok(firebaseSrc.includes('export async function getDocsSmartCached'));
+  assert.ok(firebaseSrc.includes('export function invalidateFirestoreCacheKeys'));
+  assert.ok(firebaseSrc.includes('FIRESTORE_CACHE_TTL_MS'));
+
+  // 4. AdminShell avoids eager full-table scans on mount, provides Month-Scoped selector & handles quota gracefully
+  const adminShellSrc = fs.readFileSync(
+    path.resolve(process.cwd(), 'src/components/admin/AdminShell.tsx'),
+    'utf-8',
+  );
+  assert.ok(adminShellSrc.includes('Promise.allSettled'));
+  assert.ok(adminShellSrc.includes('loadedScopesRef'));
+  assert.ok(adminShellSrc.includes('FIRESTORE_UPGRADE_CONSOLE_URL'));
+  assert.ok(adminShellSrc.includes('dataMonthScope'));
+  assert.ok(adminShellSrc.includes('clearAllFirestoreCacheTimestamps'));
+
+  // 5. Heavy collection queries are bounded with limit(...) and month-scoped where applicable
+  const serviceSrc = fs.readFileSync(
+    path.resolve(process.cwd(), 'src/services/incentiveService.ts'),
+    'utf-8',
+  );
+  assert.ok(serviceSrc.includes("orderBy('createdAt', 'desc'), limit(maxDocs)"));
+  assert.ok(serviceSrc.includes("orderBy('archivedAt', 'desc'), limit(maxDocs)"));
+  assert.ok(serviceSrc.includes("orderBy('businessDate', 'desc'), limit(maxDocs)"));
+  assert.ok(serviceSrc.includes('`published_incentives:${monthKey}`'));
+  assert.ok(serviceSrc.includes('invalidateFirestoreCacheKeys'));
+
+  const salarySrc = fs.readFileSync(
+    path.resolve(process.cwd(), 'src/services/salarySlipService.ts'),
+    'utf-8',
+  );
+  assert.ok(salarySrc.includes('`salary_slips:${monthKey}`'));
+
+  // 6. Employee Portal birthday directory uses 6-hour cache-first read instead of live 500-doc onSnapshot
+  const birthdaySrc = fs.readFileSync(
+    path.resolve(process.cwd(), 'src/services/birthdayService.ts'),
+    'utf-8',
+  );
+  assert.ok(birthdaySrc.includes("getDocsSmartCached('birthday_profiles:active'"));
+  assert.ok(birthdaySrc.includes('FIRESTORE_CACHE_TTL_MS.BIRTHDAYS'));
+});
+
+test('98. Employee Dashboard Top-3 Priority KPI Cards (1. Ranking with ties, 2. Daily/Latest Incentive, 3. Monthly Total) & Strict DOM Order', async () => {
+  const {
+    buildEmployeeRankCardModel,
+    computeCompetitionRanksByIncentive,
+    computeEmployeeDailyIncentiveMetric,
+    computeEmployeeMonthlyIncentiveMetric,
+    formatCleanINRFromPaise,
+  } = await import('../src/lib/employeeDashboardMetrics.ts');
+
+  // 1. Clean Indian Rupee formatting
+  assert.equal(formatCleanINRFromPaise(125000), '₹1,250');
+  assert.equal(formatCleanINRFromPaise(12500000), '₹1,25,000');
+  assert.equal(formatCleanINRFromPaise(125050), '₹1,250.50');
+  assert.equal(formatCleanINRFromPaise(0), '₹0');
+
+  // 2. Competition ranking with clean tie handling (1, 2, 2, 4, 0)
+  const ranked = computeCompetitionRanksByIncentive([
+    { employeeId: 'E1', incentivePaise: 500000 },
+    { employeeId: 'E2', incentivePaise: 300000 },
+    { employeeId: 'E3', incentivePaise: 300000 },
+    { employeeId: 'E4', incentivePaise: 150000 },
+    { employeeId: 'E5', incentivePaise: 0 },
+  ]);
+  const byId = Object.fromEntries(ranked.map((r) => [r.employeeId, r]));
+  assert.equal(byId.E1.rank, 1);
+  assert.equal(byId.E1.tied, false);
+  assert.equal(byId.E2.rank, 2);
+  assert.equal(byId.E2.tied, true);
+  assert.equal(byId.E3.rank, 2);
+  assert.equal(byId.E3.tied, true);
+  assert.equal(byId.E4.rank, 4);
+  assert.equal(byId.E5.rank, 0);
+
+  // 3. Rank card model from existing EmployeeDepartmentRank doc (0 extra DB reads)
+  const rankModel = buildEmployeeRankCardModel({
+    employeeId: '459',
+    deptRank: {
+      rankId: '2026-12__459',
+      monthKey: '2026-12',
+      employeeId: '459',
+      authUid: 'uid-459',
+      departmentId: 'SAREE',
+      departmentName: 'Saree Dept.',
+      rank: 3,
+      totalParticipants: 45,
+      saleAmtPaise: 9000000,
+      gapToTop3Paise: 0,
+      gapToRank1Paise: 1500000,
+      employeeVisible: true,
+      updatedAt: '2026-12-07T08:00:00.000Z',
+    },
+  });
+  assert.equal(rankModel.rank, 3);
+  assert.equal(rankModel.totalParticipants, 45);
+  assert.equal(rankModel.isTopThree, true);
+  assert.ok(rankModel.scopeLabelEn.includes('Saree Dept.'));
+
+  // 4. Daily incentive picks today if present, falls back to latest uploaded working day otherwise, and sums same-day splits
+  const baseRec = {
+    importType: 'DAILY' as const,
+    employeeId: '459',
+    authUid: 'uid-459',
+    employeeName: 'Test Staff',
+    branchId: 'BARAMATI_MAIN',
+    branchName: 'Baramati Main',
+    component1Label: 'New',
+    component2Label: 'Old',
+    component3Label: 'Other',
+    component1Paise: 50000,
+    component2Paise: 25000,
+    component3Paise: 0,
+    saleAmt1Paise: 1000000,
+    saleQty1: 5,
+    saleAmt2Paise: 500000,
+    saleQty2: 2,
+    saleAmt3Paise: 0,
+    saleQty3: 0,
+    totalSaleAmtPaise: 1500000,
+    totalSaleQty: 7,
+    status: 'PUBLISHED' as const,
+    version: 1,
+    batchId: 'B1',
+    publishedAt: '2026-12-06T12:00:00.000Z',
+    publishedByEmail: 'uhvishal41@gmail.com',
+  };
+
+  const dailyRecords: PublishedIncentive[] = [
+    {
+      ...baseRec,
+      recordId: 'DAILY_2026-12-05_459',
+      periodStart: '2026-12-05',
+      periodEnd: '2026-12-05',
+      businessDate: '2026-12-05',
+      monthKey: '2026-12',
+      component1Paise: 55000,
+      component2Paise: 25000,
+      totalPaise: 80000,
+    },
+    {
+      ...baseRec,
+      recordId: 'DAILY_2026-12-06_459_A',
+      periodStart: '2026-12-06',
+      periodEnd: '2026-12-06',
+      businessDate: '2026-12-06',
+      monthKey: '2026-12',
+      component1Paise: 50000,
+      component2Paise: 25000,
+      totalPaise: 75000,
+    },
+    {
+      ...baseRec,
+      recordId: 'DAILY_2026-12-06_459_B',
+      periodStart: '2026-12-06',
+      periodEnd: '2026-12-06',
+      businessDate: '2026-12-06',
+      monthKey: '2026-12',
+      component1Paise: 30000,
+      component2Paise: 20000,
+      totalPaise: 50000,
+    },
+  ];
+
+  // Today (07 Dec) not uploaded yet -> falls back cleanly to latest working date (06 Dec) & sums both splits = ₹1,250
+  const fallbackDaily = computeEmployeeDailyIncentiveMetric({
+    incentives: dailyRecords,
+    employeeId: '459',
+    selectedMonth: '2026-12',
+    todayIso: '2026-12-07',
+  });
+  assert.equal(fallbackDaily.isToday, false);
+  assert.equal(fallbackDaily.dateIso, '2026-12-06');
+  assert.equal(fallbackDaily.amountPaise, 125000);
+  assert.equal(fallbackDaily.recordCountOnDate, 2);
+
+  // When today matches 2026-12-06 -> marks isToday = true
+  const todayDaily = computeEmployeeDailyIncentiveMetric({
+    incentives: dailyRecords,
+    employeeId: '459',
+    selectedMonth: '2026-12',
+    todayIso: '2026-12-06',
+  });
+  assert.equal(todayDaily.isToday, true);
+  assert.equal(todayDaily.amountPaise, 125000);
+
+  // 5. Monthly Total Incentive counts unique active working days cleanly (2 unique dates: 05 Dec & 06 Dec)
+  const monthlyModel = computeEmployeeMonthlyIncentiveMetric({
+    selectedMonth: '2026-12',
+    selectedMonthAgg: aggregateEmployeeMonth(dailyRecords, '459', '2026-12'),
+    adjustmentsNetPaise: 25000,
+    monthDailyRecords: dailyRecords,
+  });
+  assert.equal(monthlyModel.activeDaysCount, 2);
+  assert.equal(monthlyModel.totalPaise, 230000);
+
+  // 6. Strict DOM visual order in EmployeePortal.tsx: Ranking -> Daily Incentive -> Monthly Total, placed above SalarySlipHomeCard
+  const portalSrc = fs.readFileSync(
+    path.resolve(process.cwd(), 'src/components/staff/EmployeePortal.tsx'),
+    'utf-8',
+  );
+  const idxSection = portalSrc.indexOf('data-testid="employee-priority-kpis"');
+  const idxCard1 = portalSrc.indexOf('data-testid="kpi-card-ranking"');
+  const idxCard2 = portalSrc.indexOf('data-testid="kpi-card-daily-incentive"');
+  const idxCard3 = portalSrc.indexOf('data-testid="kpi-card-monthly-incentive"');
+  const idxSalaryCard = portalSrc.indexOf('<SalarySlipHomeCard');
+  assert.ok(idxSection > 0, 'employee-priority-kpis section must exist');
+  assert.ok(idxCard1 > idxSection, 'Card 1 (Ranking) must be inside priority KPI section');
+  assert.ok(idxCard2 > idxCard1, 'Card 2 (Daily Incentive) must render strictly after Card 1 (Ranking)');
+  assert.ok(idxCard3 > idxCard2, 'Card 3 (Monthly Total) must render strictly after Card 2 (Daily Incentive)');
+  assert.ok(idxSalaryCard > idxCard3, 'All existing sections (including SalarySlipHomeCard) must appear below the 3 priority KPI cards');
+  assert.ok(portalSrc.includes('grid-cols-1 md:grid-cols-3'), 'Responsive grid stacks vertically on mobile and 3-column left-to-right on desktop');
+});
+
+
+
 

@@ -15,6 +15,7 @@ import {
   Home,
   Lock,
   LogOut,
+  Medal,
   MessageSquare,
   Settings,
   ShieldCheck,
@@ -22,6 +23,7 @@ import {
   Target,
   TrendingDown,
   TrendingUp,
+  Trophy,
   User,
   Wallet,
   X,
@@ -89,6 +91,12 @@ import {
   isSalarySlipMonthVisibleToEmployees,
   requiresMandatoryEmployeeSelfie,
 } from '../../lib/departmentLeaderboardEngine';
+import {
+  buildEmployeeRankCardModel,
+  computeEmployeeDailyIncentiveMetric,
+  computeEmployeeMonthlyIncentiveMetric,
+  formatCleanINRFromPaise,
+} from '../../lib/employeeDashboardMetrics';
 import type {
   BirthdayProfile,
   BirthdayWish,
@@ -1315,6 +1323,28 @@ export function EmployeePortal() {
   const achievedSalePaise = selectedMonthAgg?.totalSaleAmtPaise || 0;
   const achievedSaleQty = selectedMonthAgg?.totalSaleQty || 0;
 
+  // Priority Top-3 Employee Dashboard KPI Models (computed 100% from already-loaded state, 0 extra reads)
+  const rankCardModel = buildEmployeeRankCardModel({
+    employeeId: employeeProfile!.employeeId,
+    deptRank,
+    departmentName: employeeProfile?.departmentName,
+    branchName: employeeProfile?.branchName,
+  });
+
+  const dailyIncentiveModel = computeEmployeeDailyIncentiveMetric({
+    incentives,
+    employeeId: employeeProfile!.employeeId,
+    selectedMonth,
+    todayIso: todayIst.isoDate,
+  });
+
+  const monthlyIncentiveModel = computeEmployeeMonthlyIncentiveMetric({
+    selectedMonth,
+    selectedMonthAgg,
+    adjustmentsNetPaise: selectedMonthAdjNetPaise,
+    monthDailyRecords,
+  });
+
   const targetAchievedSalePaise = targetMonthAgg?.totalSaleAmtPaise || 0;
   const targetAchievedSaleQty = targetMonthAgg?.totalSaleQty || 0;
   const targetBaselineSalePaise = targetBaselineAgg?.totalSaleAmtPaise || 0;
@@ -1616,6 +1646,216 @@ export function EmployeePortal() {
                     </span>
                   </div>
                 )}
+
+                {/* Priority Top Performance Summary: Strictly Ordered 1. Ranking -> 2. Daily Incentive -> 3. Monthly Total */}
+                <section
+                  aria-label={isMr ? 'प्रमुख कामगिरी सारांश' : 'Priority Performance Summary'}
+                  data-testid="employee-priority-kpis"
+                  className="space-y-3"
+                >
+                  <div className="flex items-center justify-between gap-3">
+                    <div className="min-w-0">
+                      <h2 className="text-sm font-semibold text-[#0F1F3D] tracking-tight">
+                        {isMr ? 'तुमची कामगिरी सारांश' : 'Performance Snapshot'}
+                      </h2>
+                      <p className="text-xs text-slate-500">
+                        {selectedMonth
+                          ? `${formatMonthLabel(selectedMonth)} · ${employeeProfile!.branchName}`
+                          : employeeProfile!.branchName}
+                      </p>
+                    </div>
+                    {availableMonths.length > 1 && (
+                      <select
+                        aria-label={isMr ? 'महिना निवडा' : 'Select performance month'}
+                        value={selectedMonth}
+                        onChange={(e) => setSelectedMonth(e.target.value)}
+                        className="h-9 px-3 rounded-xl bg-white border border-slate-200 text-xs font-semibold text-[#0F1F3D] focus:outline-none focus:ring-2 focus:ring-[#0F1F3D]/20 cursor-pointer shrink-0"
+                      >
+                        {availableMonths.map((m) => (
+                          <option key={m} value={m}>
+                            {formatMonthLabel(m)}
+                          </option>
+                        ))}
+                      </select>
+                    )}
+                  </div>
+
+                  <div className="grid grid-cols-1 md:grid-cols-3 gap-3.5 sm:gap-4">
+                    {/* CARD 1 (FIRST / TOP PRIORITY): Employee Ranking */}
+                    <article
+                      data-testid="kpi-card-ranking"
+                      role="button"
+                      tabIndex={0}
+                      onClick={() => {
+                        document
+                          .getElementById('department-leaderboard-section')
+                          ?.scrollIntoView({ behavior: 'smooth' });
+                      }}
+                      onKeyDown={(e) => {
+                        if (e.key === 'Enter' || e.key === ' ') {
+                          e.preventDefault();
+                          document
+                            .getElementById('department-leaderboard-section')
+                            ?.scrollIntoView({ behavior: 'smooth' });
+                        }
+                      }}
+                      className="relative overflow-hidden rounded-2xl bg-[#0F1F3D] text-white border border-[#0F1F3D] p-4 sm:p-5 flex flex-col justify-between gap-3 cursor-pointer transition-transform duration-150 hover:-translate-y-0.5 focus-visible:outline-2 focus-visible:outline-[#B8923A] focus-visible:outline-offset-2 shadow-xs"
+                    >
+                      <div className="absolute top-0 inset-x-0 h-[3px] bg-gradient-to-r from-[#B8923A] via-[#DFC27D] to-[#B8923A]" />
+                      <div className="flex items-start justify-between gap-3">
+                        <div className="min-w-0">
+                          <p className="text-xs font-medium text-[#DFC27D]">
+                            {isMr ? 'कर्मचारी रँकिंग' : 'Employee Ranking'}
+                          </p>
+                          <div className="mt-1.5 flex items-baseline gap-2 flex-wrap">
+                            <p className="text-3xl sm:text-[32px] font-bold font-mono tabular-nums tracking-tight leading-none text-white">
+                              {rankCardModel.rank !== null ? `#${rankCardModel.rank}` : '—'}
+                            </p>
+                            {rankCardModel.rank !== null && rankCardModel.totalParticipants > 0 && (
+                              <span className="text-xs font-medium text-slate-300 tabular-nums">
+                                {isMr
+                                  ? `${rankCardModel.totalParticipants} पैकी रँक ${rankCardModel.rank}`
+                                  : `Rank ${rankCardModel.rank} out of ${rankCardModel.totalParticipants}`}
+                                {rankCardModel.tied ? (isMr ? ' (संयुक्त)' : ' (Tied)') : ''}
+                              </span>
+                            )}
+                          </div>
+                        </div>
+                        <div className="w-10 h-10 rounded-xl bg-white/10 border border-[#DFC27D]/35 text-[#DFC27D] flex items-center justify-center shrink-0">
+                          {rankCardModel.rank === 1 ? (
+                            <Trophy className="w-5 h-5" />
+                          ) : rankCardModel.isTopThree ? (
+                            <Medal className="w-5 h-5" />
+                          ) : (
+                            <Award className="w-5 h-5" />
+                          )}
+                        </div>
+                      </div>
+
+                      <div className="pt-2.5 border-t border-white/10 flex items-center justify-between gap-2 text-xs text-slate-300">
+                        <span className="truncate">
+                          {isMr ? rankCardModel.scopeLabelMr : rankCardModel.scopeLabelEn}
+                        </span>
+                        {rankCardModel.rank === null && (
+                          <span className="text-[11px] text-[#DFC27D] shrink-0">
+                            {rankCardModel.hasPublishedRank
+                              ? isMr
+                                ? 'अद्याप विक्री नाही'
+                                : 'No sales yet'
+                              : isMr
+                                ? 'प्रतीक्षेत'
+                                : 'Pending'}
+                          </span>
+                        )}
+                      </div>
+                    </article>
+
+                    {/* CARD 2 (SECOND): Today's / Daily Incentive */}
+                    <article
+                      data-testid="kpi-card-daily-incentive"
+                      className="rounded-2xl bg-white border border-slate-200/90 p-4 sm:p-5 flex flex-col justify-between gap-3 shadow-2xs"
+                    >
+                      <div className="flex items-start justify-between gap-3">
+                        <div className="min-w-0">
+                          <p className="text-xs font-medium text-slate-500 truncate">
+                            {dailyIncentiveModel.hasDailyRecord && dailyIncentiveModel.shortDateLabel
+                              ? dailyIncentiveModel.isToday
+                                ? isMr
+                                  ? `आजचे इन्सेंटिव्ह (${dailyIncentiveModel.shortDateLabel})`
+                                  : `Today's Incentive (${dailyIncentiveModel.shortDateLabel})`
+                                : isMr
+                                  ? `दैनिक इन्सेंटिव्ह (${dailyIncentiveModel.shortDateLabel})`
+                                  : `Daily Incentive (${dailyIncentiveModel.shortDateLabel})`
+                              : isMr
+                                ? 'दैनिक इन्सेंटिव्ह'
+                                : "Today's / Daily Incentive"}
+                          </p>
+                          <p className="mt-1.5 text-2xl sm:text-[28px] font-bold font-mono tabular-nums tracking-tight leading-none text-[#0F1F3D]">
+                            {formatCleanINRFromPaise(dailyIncentiveModel.amountPaise)}
+                          </p>
+                        </div>
+                        <div className="w-10 h-10 rounded-xl bg-[#B8923A]/12 text-[#9A7625] flex items-center justify-center shrink-0">
+                          <Calendar className="w-5 h-5" />
+                        </div>
+                      </div>
+
+                      <div className="pt-2.5 border-t border-slate-100 flex items-center justify-between gap-2 text-xs text-slate-500">
+                        <span className="truncate">
+                          {dailyIncentiveModel.hasDailyRecord
+                            ? dailyIncentiveModel.isToday
+                              ? isMr
+                                ? 'आजच्या शीटनुसार कमाई'
+                                : "Earned on today's sheet"
+                              : isMr
+                                ? 'शेवटचा अपलोड केलेला दिवस'
+                                : 'Latest uploaded working day'
+                            : isMr
+                              ? 'अद्याप दैनिक शीट अपलोड नाही'
+                              : 'No daily sheet uploaded yet'}
+                        </span>
+                        {dailyIncentiveModel.saleAmtPaise > 0 && (
+                          <span className="font-mono tabular-nums text-[11px] font-medium text-slate-600 shrink-0">
+                            {t.saleLabel}: {formatCleanINRFromPaise(dailyIncentiveModel.saleAmtPaise)}
+                          </span>
+                        )}
+                      </div>
+                    </article>
+
+                    {/* CARD 3 (THIRD): Monthly Total Incentive */}
+                    <article
+                      data-testid="kpi-card-monthly-incentive"
+                      className="rounded-2xl bg-white border border-slate-200/90 p-4 sm:p-5 flex flex-col justify-between gap-3 shadow-2xs"
+                    >
+                      <div className="flex items-start justify-between gap-3">
+                        <div className="min-w-0">
+                          <p className="text-xs font-medium text-slate-500 truncate">
+                            {selectedMonth
+                              ? isMr
+                                ? `मासिक एकूण इन्सेंटिव्ह (${formatMonthLabel(selectedMonth)})`
+                                : `Monthly Total Incentive (${formatMonthLabel(selectedMonth)})`
+                              : isMr
+                                ? 'मासिक एकूण इन्सेंटिव्ह'
+                                : 'Monthly Total Incentive'}
+                          </p>
+                          <p className="mt-1.5 text-2xl sm:text-[28px] font-bold font-mono tabular-nums tracking-tight leading-none text-[#0F1F3D]">
+                            {formatCleanINRFromPaise(monthlyIncentiveModel.totalPaise)}
+                          </p>
+                        </div>
+                        <div className="w-10 h-10 rounded-xl bg-[#0F1F3D]/[0.07] text-[#0F1F3D] flex items-center justify-center shrink-0">
+                          <Wallet className="w-5 h-5 text-[#1E3A5F]" />
+                        </div>
+                      </div>
+
+                      <div className="pt-2.5 border-t border-slate-100 flex items-center justify-between gap-2 text-xs text-slate-500">
+                        <span className="truncate">
+                          {monthlyIncentiveModel.activeDaysCount > 0
+                            ? isMr
+                              ? `${monthlyIncentiveModel.activeDaysCount} सक्रिय दिवसांमधून`
+                              : `Across ${monthlyIncentiveModel.activeDaysCount} active ${
+                                  monthlyIncentiveModel.activeDaysCount === 1 ? 'day' : 'days'
+                                }`
+                            : monthlyIncentiveModel.sourceType === 'MONTHLY_RECORD'
+                              ? isMr
+                                ? 'मासिक फायनल शीटनुसार'
+                                : 'Final monthly statement'
+                              : isMr
+                                ? 'अद्याप नोंदी नाहीत'
+                                : 'No incentive days yet'}
+                        </span>
+                        {prevMonth && previousMonthPaise > 0 && (
+                          <span
+                            className={`font-mono tabular-nums text-[11px] font-semibold shrink-0 inline-flex items-center gap-0.5 ${
+                              momDelta.diff >= 0 ? 'text-emerald-700' : 'text-red-700'
+                            }`}
+                          >
+                            {momDelta.diff >= 0 ? '+' : ''}
+                            {momDelta.pct}%
+                          </span>
+                        )}
+                      </div>
+                    </article>
+                  </div>
+                </section>
 
                 {/* Feature #7: Multi-Month Performance Streak Badge */}
                 {ownStreakInfo && ownStreakInfo.consecutiveTargetMetMonths >= 2 && (
@@ -2190,15 +2430,17 @@ export function EmployeePortal() {
                   </div>
 
                   {/* 5-Department Cross-Branch Top-3 Sales Leaderboard + Own Personal Rank */}
-                  <DepartmentLeaderboardCard
-                    monthKey={selectedMonth}
-                    departmentId={employeeProfile?.departmentId}
-                    departmentName={employeeProfile?.departmentName}
-                    currentEmployeeId={employeeProfile!.employeeId}
-                    leaderboard={deptLeaderboard}
-                    personalRank={deptRank}
-                    isMr={isMr}
-                  />
+                  <div id="department-leaderboard-section" className="lg:col-span-12">
+                    <DepartmentLeaderboardCard
+                      monthKey={selectedMonth}
+                      departmentId={employeeProfile?.departmentId}
+                      departmentName={employeeProfile?.departmentName}
+                      currentEmployeeId={employeeProfile!.employeeId}
+                      leaderboard={deptLeaderboard}
+                      personalRank={deptRank}
+                      isMr={isMr}
+                    />
+                  </div>
 
                   {/* 12-Branch Birthdays, Personal Wishing Card & Colleague Wishes */}
                   {employeeProfile && (

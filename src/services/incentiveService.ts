@@ -4,6 +4,7 @@ import {
   doc,
   getDoc,
   getDocs,
+  limit,
   onSnapshot,
   orderBy,
   query,
@@ -26,8 +27,12 @@ import {
   db,
   employeeLoginIdToRotatedAuthEmail,
   extractAuthEmailRotationIndex,
+  FIRESTORE_CACHE_TTL_MS,
+  getDocsSmartCached,
+  getDocsWithCacheFallback,
   getSecondaryProvisioningAuth,
   handleFirestoreError,
+  invalidateFirestoreCacheKeys,
   loginIdToAuthEmail,
   MAIN_OWNER_EMAIL,
   MAX_AUTH_ROTATION_SLOTS,
@@ -140,15 +145,42 @@ export async function recordAuditLog(params: {
 
   try {
     await setDoc(doc(db, 'audit_logs', logId), logEntry);
+    const targetLower = params.targetType.toLowerCase();
+    const toInvalidate = ['audit_logs'];
+    if (targetLower.includes('branch')) toInvalidate.push('branches');
+    if (targetLower.includes('employee')) toInvalidate.push('employees', 'birthday_profiles');
+    if (
+      targetLower.includes('batch') ||
+      targetLower.includes('incentive') ||
+      targetLower.includes('correction')
+    ) {
+      toInvalidate.push(
+        'import_batches',
+        'published_incentives',
+        'monthly_summaries',
+        'incentive_versions',
+      );
+    }
+    if (targetLower.includes('salary')) toInvalidate.push('salary_slips');
+    if (targetLower.includes('payout')) toInvalidate.push('payout_records');
+    if (targetLower.includes('adjust')) toInvalidate.push('incentive_adjustments');
+    if (targetLower.includes('target')) toInvalidate.push('sales_targets');
+    if (targetLower.includes('loan')) toInvalidate.push('employee_loans');
+    if (targetLower.includes('query')) toInvalidate.push('employee_queries');
+    invalidateFirestoreCacheKeys(...toInvalidate);
   } catch (error) {
     handleFirestoreError(error, OperationType.CREATE, `audit_logs/${logId}`);
   }
 }
 
 // --- BRANCH MASTER ---
-export async function listBranches(): Promise<Branch[]> {
+export async function listBranches(forceServer: boolean = false): Promise<Branch[]> {
   try {
-    const snap = await getDocs(query(collection(db, 'branches'), orderBy('branchCode', 'asc')));
+    const snap = await getDocsSmartCached(
+      'branches',
+      query(collection(db, 'branches'), orderBy('branchCode', 'asc'), limit(100)),
+      { ttlMs: FIRESTORE_CACHE_TTL_MS.BRANCHES, forceServer },
+    );
     return snap.docs.map((d) => d.data() as Branch);
   } catch (error) {
     handleFirestoreError(error, OperationType.LIST, 'branches');
@@ -482,9 +514,17 @@ export async function initializeDefault12Branches(): Promise<number> {
 }
 
 // --- EMPLOYEE MASTER ---
-export async function listEmployees(): Promise<Employee[]> {
+export async function listEmployees(
+  optionsOrMaxDocs?: number | { maxDocs?: number; forceServer?: boolean },
+): Promise<Employee[]> {
+  const maxDocs = typeof optionsOrMaxDocs === 'number' ? optionsOrMaxDocs : (optionsOrMaxDocs?.maxDocs ?? 2500);
+  const forceServer = typeof optionsOrMaxDocs === 'object' ? optionsOrMaxDocs?.forceServer === true : false;
   try {
-    const snap = await getDocs(query(collection(db, 'employees'), orderBy('employeeId', 'asc')));
+    const snap = await getDocsSmartCached(
+      'employees',
+      query(collection(db, 'employees'), orderBy('employeeId', 'asc'), limit(maxDocs)),
+      { ttlMs: FIRESTORE_CACHE_TTL_MS.EMPLOYEES, forceServer },
+    );
     return snap.docs.map((d) => d.data() as Employee);
   } catch (error) {
     handleFirestoreError(error, OperationType.LIST, 'employees');
@@ -2743,10 +2783,36 @@ export async function syncMastersFromErpRows(params: {
 }
 
 // --- PUBLISHED INCENTIVES & MONTHLY SUMMARIES ---
-export async function listAllPublishedIncentives(): Promise<PublishedIncentive[]> {
+export async function listAllPublishedIncentives(
+  optionsOrMaxDocs?: number | { monthKey?: string; maxDocs?: number; forceServer?: boolean },
+): Promise<PublishedIncentive[]> {
+  const maxDocs =
+    typeof optionsOrMaxDocs === 'number' ? optionsOrMaxDocs : (optionsOrMaxDocs?.maxDocs ?? 6500);
+  const monthKey =
+    typeof optionsOrMaxDocs === 'object' ? optionsOrMaxDocs?.monthKey?.trim() || undefined : undefined;
+  const forceServer =
+    typeof optionsOrMaxDocs === 'object' ? optionsOrMaxDocs?.forceServer === true : false;
+
   try {
-    const snap = await getDocs(
-      query(collection(db, 'published_incentives'), orderBy('businessDate', 'desc')),
+    if (monthKey) {
+      const snap = await getDocsSmartCached(
+        `published_incentives:${monthKey}`,
+        query(
+          collection(db, 'published_incentives'),
+          where('monthKey', '==', monthKey),
+          limit(maxDocs),
+        ),
+        { ttlMs: FIRESTORE_CACHE_TTL_MS.INCENTIVES, forceServer },
+      );
+      return snap.docs
+        .map((d) => d.data() as PublishedIncentive)
+        .sort((a, b) => (b.businessDate || '').localeCompare(a.businessDate || ''));
+    }
+
+    const snap = await getDocsSmartCached(
+      'published_incentives:ALL',
+      query(collection(db, 'published_incentives'), orderBy('businessDate', 'desc'), limit(maxDocs)),
+      { ttlMs: FIRESTORE_CACHE_TTL_MS.INCENTIVES, forceServer },
     );
     return snap.docs.map((d) => d.data() as PublishedIncentive);
   } catch (error) {
@@ -2754,10 +2820,18 @@ export async function listAllPublishedIncentives(): Promise<PublishedIncentive[]
   }
 }
 
-export async function listAllMonthlySummaries(): Promise<MonthlySummary[]> {
+export async function listAllMonthlySummaries(
+  optionsOrMaxDocs?: number | { maxDocs?: number; forceServer?: boolean },
+): Promise<MonthlySummary[]> {
+  const maxDocs =
+    typeof optionsOrMaxDocs === 'number' ? optionsOrMaxDocs : (optionsOrMaxDocs?.maxDocs ?? 3000);
+  const forceServer =
+    typeof optionsOrMaxDocs === 'object' ? optionsOrMaxDocs?.forceServer === true : false;
   try {
-    const snap = await getDocs(
-      query(collection(db, 'monthly_summaries'), orderBy('monthKey', 'desc')),
+    const snap = await getDocsSmartCached(
+      'monthly_summaries',
+      query(collection(db, 'monthly_summaries'), orderBy('monthKey', 'desc'), limit(maxDocs)),
+      { ttlMs: FIRESTORE_CACHE_TTL_MS.SUMMARIES, forceServer },
     );
     return snap.docs.map((d) => d.data() as MonthlySummary);
   } catch (error) {
@@ -2765,10 +2839,18 @@ export async function listAllMonthlySummaries(): Promise<MonthlySummary[]> {
   }
 }
 
-export async function listImportBatches(): Promise<ImportBatch[]> {
+export async function listImportBatches(
+  optionsOrMaxDocs?: number | { maxDocs?: number; forceServer?: boolean },
+): Promise<ImportBatch[]> {
+  const maxDocs =
+    typeof optionsOrMaxDocs === 'number' ? optionsOrMaxDocs : (optionsOrMaxDocs?.maxDocs ?? 100);
+  const forceServer =
+    typeof optionsOrMaxDocs === 'object' ? optionsOrMaxDocs?.forceServer === true : false;
   try {
-    const snap = await getDocs(
-      query(collection(db, 'import_batches'), orderBy('createdAt', 'desc')),
+    const snap = await getDocsSmartCached(
+      'import_batches',
+      query(collection(db, 'import_batches'), orderBy('createdAt', 'desc'), limit(maxDocs)),
+      { ttlMs: FIRESTORE_CACHE_TTL_MS.BATCHES, forceServer },
     );
     return snap.docs.map((d) => d.data() as ImportBatch);
   } catch (error) {
@@ -2778,8 +2860,8 @@ export async function listImportBatches(): Promise<ImportBatch[]> {
 
 export async function listBatchRows(batchId: string): Promise<ImportBatchRow[]> {
   try {
-    const snap = await getDocs(
-      query(collection(db, 'import_batch_rows'), where('batchId', '==', batchId)),
+    const snap = await getDocsWithCacheFallback(
+      query(collection(db, 'import_batch_rows'), where('batchId', '==', batchId), limit(6500)),
     );
     return snap.docs
       .map((d) => d.data() as ImportBatchRow)
@@ -2789,10 +2871,18 @@ export async function listBatchRows(batchId: string): Promise<ImportBatchRow[]> 
   }
 }
 
-export async function listIncentiveVersions(): Promise<IncentiveVersion[]> {
+export async function listIncentiveVersions(
+  optionsOrMaxDocs?: number | { maxDocs?: number; forceServer?: boolean },
+): Promise<IncentiveVersion[]> {
+  const maxDocs =
+    typeof optionsOrMaxDocs === 'number' ? optionsOrMaxDocs : (optionsOrMaxDocs?.maxDocs ?? 250);
+  const forceServer =
+    typeof optionsOrMaxDocs === 'object' ? optionsOrMaxDocs?.forceServer === true : false;
   try {
-    const snap = await getDocs(
-      query(collection(db, 'incentive_versions'), orderBy('archivedAt', 'desc')),
+    const snap = await getDocsSmartCached(
+      'incentive_versions',
+      query(collection(db, 'incentive_versions'), orderBy('archivedAt', 'desc'), limit(maxDocs)),
+      { ttlMs: FIRESTORE_CACHE_TTL_MS.LOGS, forceServer },
     );
     return snap.docs.map((d) => d.data() as IncentiveVersion);
   } catch (error) {
@@ -2800,9 +2890,19 @@ export async function listIncentiveVersions(): Promise<IncentiveVersion[]> {
   }
 }
 
-export async function listAuditLogs(): Promise<AuditLog[]> {
+export async function listAuditLogs(
+  optionsOrMaxDocs?: number | { maxDocs?: number; forceServer?: boolean },
+): Promise<AuditLog[]> {
+  const maxDocs =
+    typeof optionsOrMaxDocs === 'number' ? optionsOrMaxDocs : (optionsOrMaxDocs?.maxDocs ?? 250);
+  const forceServer =
+    typeof optionsOrMaxDocs === 'object' ? optionsOrMaxDocs?.forceServer === true : false;
   try {
-    const snap = await getDocs(query(collection(db, 'audit_logs'), orderBy('createdAt', 'desc')));
+    const snap = await getDocsSmartCached(
+      'audit_logs',
+      query(collection(db, 'audit_logs'), orderBy('createdAt', 'desc'), limit(maxDocs)),
+      { ttlMs: FIRESTORE_CACHE_TTL_MS.LOGS, forceServer },
+    );
     return snap.docs.map((d) => d.data() as AuditLog);
   } catch (error) {
     handleFirestoreError(error, OperationType.LIST, 'audit_logs');
@@ -3219,10 +3319,30 @@ export async function publishApprovedBatch(params: {
   };
 
   try {
-    // Fetch current published records, visibility settings, and any existing versions/notifications for this batch in parallel
+    // Scope published_incentives fetch strictly to the month(s) touched by this batch to save Firestore reads
+    const batchMonthKeys = new Set<string>();
+    for (const row of actionableRows) {
+      const mk = (row.periodStart || row.businessDate || '').slice(0, 7);
+      if (/^\d{4}-\d{2}$/.test(mk)) batchMonthKeys.add(mk);
+    }
+    const fallbackBatchMk = (lockedBatch.periodStart || lockedBatch.businessDate || '').slice(0, 7);
+    if (batchMonthKeys.size === 0 && /^\d{4}-\d{2}$/.test(fallbackBatchMk)) {
+      batchMonthKeys.add(fallbackBatchMk);
+    }
+    const fetchScopedPublished = async (): Promise<PublishedIncentive[]> => {
+      if (batchMonthKeys.size === 0) return listAllPublishedIncentives();
+      const lists = await Promise.all(
+        Array.from(batchMonthKeys).map((mk) =>
+          listAllPublishedIncentives({ monthKey: mk, forceServer: true }),
+        ),
+      );
+      return lists.flat();
+    };
+
+    // Fetch current published records (scoped to target month(s)), visibility settings, and any existing versions/notifications for this batch in parallel
     const [existingPublishedList, visibilitySettings, existingBatchVersionsSnap, existingBatchNotifsSnap] =
       await Promise.all([
-        listAllPublishedIncentives(),
+        fetchScopedPublished(),
         fetchPortalVisibilitySettings(),
         getDocs(query(collection(db, 'incentive_versions'), where('batchId', '==', lockedBatch.batchId))),
         getDocs(query(collection(db, 'notifications'), where('batchId', '==', lockedBatch.batchId))),
@@ -3616,7 +3736,17 @@ async function recomputeAffectedMonthlySummaries(params: {
   }
   if (uniqueMap.size === 0 && monthKeySet.size === 0) return;
 
-  const currentPublished = await listAllPublishedIncentives();
+  const targetSummaryMonths = Array.from(monthKeySet).filter((mk) => /^\d{4}-\d{2}$/.test(mk));
+  const currentPublished: PublishedIncentive[] =
+    targetSummaryMonths.length > 0
+      ? (
+          await Promise.all(
+            targetSummaryMonths.map((mk) =>
+              listAllPublishedIncentives({ monthKey: mk, forceServer: true }),
+            ),
+          )
+        ).flat()
+      : await listAllPublishedIncentives();
   const opsByPath = new Map<
     string,
     | { type: 'set'; ref: ReturnType<typeof doc>; data: MonthlySummary }

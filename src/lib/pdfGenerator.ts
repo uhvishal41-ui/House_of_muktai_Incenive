@@ -991,3 +991,327 @@ export async function downloadEmployeeSalarySlipPdf(slip: SalarySlip): Promise<v
   const safeEmp = slip.employeeId.replace(/[^a-zA-Z0-9_-]/g, '_');
   doc.save(`house-of-muktai-salary-slip-${safeEmp}-${slip.monthKey}.pdf`);
 }
+
+/**
+ * Builds an executive 1-page Management Cost Quotation PDF for upgrading
+ * the House of Muktai Firestore database from Free Tier to Google Cloud Blaze (Pay-As-You-Go).
+ */
+export function buildCloudDatabaseQuotationPdfDoc(params?: {
+  logoDataUrl?: string | null;
+  branchCount?: number;
+  preparedBy?: string;
+}): jsPDF {
+  const doc = new jsPDF({ unit: 'mm', format: 'a4' });
+  const margin = 14;
+  const pageWidth = doc.internal.pageSize.getWidth();
+  const contentWidth = pageWidth - margin * 2;
+  const todayStr = getTodayIST();
+  const branchCount = params?.branchCount && params.branchCount > 0 ? params.branchCount : 12;
+  const refNo = `HOM/IT/DB-UPG/${todayStr.slice(0, 7).replace('-', '')}`;
+
+  let y = drawCorporateLetterhead({
+    doc,
+    logoDataUrl: params?.logoDataUrl ?? null,
+    documentTitle: 'CLOUD DATABASE COST QUOTATION',
+    rightMetaTop: `Ref: ${refNo}`,
+    rightMetaBottom: `Date: ${formatShortDate(todayStr)}`,
+    margin,
+  });
+
+  // Proposal Metadata Box
+  y += 1.5;
+  doc.setFillColor(248, 250, 252);
+  doc.setDrawColor(203, 213, 225);
+  doc.setLineWidth(0.3);
+  doc.roundedRect(margin, y, contentWidth, 14.5, 2, 2, 'FD');
+
+  doc.setFont('helvetica', 'bold');
+  doc.setFontSize(8.2);
+  doc.setTextColor(15, 31, 61);
+  doc.text(`To: The Management, ${COMPANY_BRAND.legalName}`, margin + 3.5, y + 5.2);
+  doc.setFont('helvetica', 'normal');
+  doc.setFontSize(7.6);
+  doc.setTextColor(71, 85, 105);
+  doc.text(
+    'Subject: Approval for Upgrading Cloud Database (Firestore Free Tier to Google Cloud Blaze Plan)',
+    margin + 3.5,
+    y + 10.6,
+  );
+
+  doc.setFont('helvetica', 'bold');
+  doc.setFontSize(7.8);
+  doc.setTextColor(154, 118, 37);
+  doc.text('Plan: Google Cloud Blaze (Pay-As-You-Go)', pageWidth - margin - 3.5, y + 5.2, {
+    align: 'right',
+  });
+  doc.setFont('helvetica', 'normal');
+  doc.setFontSize(7.4);
+  doc.setTextColor(71, 85, 105);
+  doc.text('Rs. 0 Fixed Fee | Cancel Anytime | GST Bill', pageWidth - margin - 3.5, y + 10.6, {
+    align: 'right',
+  });
+  y += 19;
+
+  // Section 1: Executive Summary
+  const drawSectionHeading = (title: string) => {
+    doc.setFont('helvetica', 'bold');
+    doc.setFontSize(8.6);
+    doc.setTextColor(15, 31, 61);
+    doc.text(title, margin, y);
+    doc.setDrawColor(184, 146, 58);
+    doc.setLineWidth(0.5);
+    doc.line(margin, y + 1.4, margin + 28, y + 1.4);
+    y += 5.4;
+  };
+
+  drawSectionHeading('1. EXECUTIVE SUMMARY & BUSINESS JUSTIFICATION');
+  doc.setFont('helvetica', 'normal');
+  doc.setFontSize(7.9);
+  doc.setTextColor(51, 65, 85);
+  const summaryText = `Currently, the House of Muktai Employee Incentive & Payroll Portal operates on the Firestore Free Tier, which enforces a strict cap of 50,000 reads/day. During month-end Excel uploads (5,000+ records), salary slip publishing, and simultaneous logins across ${branchCount} branches, this free cap gets exhausted and temporarily pauses live access. Upgrading to Google Cloud Blaze (Pay-As-You-Go) removes this hard limit permanently with zero migration fee, zero downtime, and zero data loss.`;
+  const summaryLines = doc.splitTextToSize(summaryText, contentWidth);
+  doc.text(summaryLines, margin, y);
+  y += summaryLines.length * 3.8 + 4;
+
+  // Section 2: Official Unit Rate Card
+  drawSectionHeading('2. OFFICIAL GOOGLE CLOUD FIRESTORE UNIT RATE CARD (BLAZE PLAN)');
+  const rCols = [40, 48, 50, 44];
+  const rHeaders = [
+    'Cloud Resource',
+    'Daily / Monthly Free Quota',
+    'Rate Above Free Limit (USD)',
+    'Approx. Rate in INR*',
+  ];
+
+  doc.setFillColor(15, 31, 61);
+  doc.rect(margin, y - 1.5, contentWidth, 6.5, 'F');
+  doc.setFont('helvetica', 'bold');
+  doc.setFontSize(7.5);
+  doc.setTextColor(255, 255, 255);
+  let cx = margin;
+  for (let i = 0; i < rHeaders.length; i++) {
+    const align = i === 3 ? 'right' : 'left';
+    const tx = align === 'right' ? cx + rCols[i] - 2.5 : cx + 2.5;
+    doc.text(rHeaders[i], tx, y + 2.8, { align });
+    cx += rCols[i];
+  }
+  y += 5;
+
+  const rateRows: [string, string, string, string][] = [
+    ['Document Reads', '50,000 / day (~15 Lakh/mo)', '$0.03 - $0.06 / 1,00,000 reads', 'Rs. 2.65 - 5.30 / 1 Lakh'],
+    ['Document Writes', '20,000 / day (~6 Lakh/mo)', '$0.09 - $0.18 / 1,00,000 writes', 'Rs. 7.90 - 15.80 / 1 Lakh'],
+    ['Document Deletes', '20,000 / day (~6 Lakh/mo)', '$0.01 - $0.02 / 1,00,000 deletes', 'Rs. 0.90 - 1.80 / 1 Lakh'],
+    ['Cloud Storage', '1 GiB Total Free', '$0.15 - $0.18 / GiB / month', 'Rs. 13.50 - 16.00 / GB/mo'],
+    ['Network Egress', '10 GiB / month Free', '$0.12 / GiB', 'Rs. 10.50 / GB'],
+  ];
+
+  rateRows.forEach((row, idx) => {
+    const rowH = 6.2;
+    if (idx % 2 === 1) {
+      doc.setFillColor(248, 250, 252);
+      doc.rect(margin, y, contentWidth, rowH, 'F');
+    }
+    doc.setDrawColor(226, 232, 240);
+    doc.setLineWidth(0.2);
+    doc.line(margin, y + rowH, margin + contentWidth, y + rowH);
+
+    cx = margin;
+    row.forEach((cell, ci) => {
+      doc.setFont('helvetica', ci === 0 || ci === 3 ? 'bold' : 'normal');
+      doc.setFontSize(7.5);
+      doc.setTextColor(ci === 0 || ci === 3 ? 15 : 51, ci === 0 || ci === 3 ? 31 : 65, ci === 0 || ci === 3 ? 61 : 85);
+      const align = ci === 3 ? 'right' : 'left';
+      const tx = align === 'right' ? cx + rCols[ci] - 2.5 : cx + 2.5;
+      doc.text(cell, tx, y + 4.2, { align });
+      cx += rCols[ci];
+    });
+    y += rowH;
+  });
+
+  doc.setFont('helvetica', 'italic');
+  doc.setFontSize(7);
+  doc.setTextColor(100, 116, 139);
+  doc.text(
+    '*Calculated at approx. 1 USD = Rs. 88. Daily free allowances remain active on Blaze; billing applies strictly above daily free limits.',
+    margin,
+    y + 3.8,
+  );
+  y += 9.5;
+
+  // Section 3: Realistic Monthly Cost Projection
+  drawSectionHeading(
+    `3. REALISTIC MONTHLY COST PROJECTION (${branchCount} BRANCHES | 5,000 - 10,000 RECORDS/MONTH)`,
+  );
+  const pCols = [38, 66, 24, 22, 32];
+  const pHeaders = [
+    'Usage Scenario',
+    'Estimated Extra Usage (Above Free Tier)',
+    'Base Cost',
+    'GST (18%)',
+    'Total Monthly',
+  ];
+
+  doc.setFillColor(15, 31, 61);
+  doc.rect(margin, y - 1.5, contentWidth, 6.5, 'F');
+  doc.setFont('helvetica', 'bold');
+  doc.setFontSize(7.4);
+  doc.setTextColor(255, 255, 255);
+  cx = margin;
+  for (let i = 0; i < pHeaders.length; i++) {
+    const align = i >= 2 ? 'right' : 'left';
+    const tx = align === 'right' ? cx + pCols[i] - 2.5 : cx + 2.5;
+    doc.text(pHeaders[i], tx, y + 2.8, { align });
+    cx += pCols[i];
+  }
+  y += 5;
+
+  const projectionRows: [string, string, string, string, string][] = [
+    ['Normal Month', '0 - 15 Lakh extra reads, ~2L writes, <1 GB storage', 'Rs. 0 - 120', 'Rs. 0 - 22', 'Rs. 0 - 142'],
+    ['Peak / Audit Month', '30 - 50 Lakh extra reads, ~5L writes, ~1.5 GB', 'Rs. 250 - 420', 'Rs. 45 - 76', 'Rs. 295 - 496'],
+    ['Growth Buffer (2x-3x)', 'Up to 1 Cr extra reads, 10L writes, 3 GB storage', 'Rs. 550 - 800', 'Rs. 99 - 144', 'Rs. 649 - 944'],
+  ];
+
+  projectionRows.forEach((row, idx) => {
+    const rowH = 7.2;
+    if (idx % 2 === 1) {
+      doc.setFillColor(248, 250, 252);
+      doc.rect(margin, y, contentWidth, rowH, 'F');
+    }
+    doc.setDrawColor(226, 232, 240);
+    doc.setLineWidth(0.2);
+    doc.line(margin, y + rowH, margin + contentWidth, y + rowH);
+
+    cx = margin;
+    row.forEach((cell, ci) => {
+      doc.setFont('helvetica', ci === 0 || ci === 4 ? 'bold' : 'normal');
+      doc.setFontSize(7.5);
+      if (ci === 4) {
+        doc.setTextColor(15, 31, 61);
+      } else {
+        doc.setTextColor(ci === 0 ? 15 : 51, ci === 0 ? 31 : 65, ci === 0 ? 61 : 85);
+      }
+      const align = ci >= 2 ? 'right' : 'left';
+      const tx = align === 'right' ? cx + pCols[ci] - 2.5 : cx + 2.5;
+      doc.text(cell, tx, y + 4.8, { align });
+      cx += pCols[ci];
+    });
+    y += rowH;
+  });
+  y += 6.5;
+
+  // Section 4: Recommended Management Budget Sanction
+  drawSectionHeading('4. RECOMMENDED MANAGEMENT BUDGET SANCTION');
+  const boxH = 21;
+  doc.setFillColor(15, 31, 61);
+  doc.setDrawColor(184, 146, 58);
+  doc.setLineWidth(0.6);
+  doc.roundedRect(margin, y, contentWidth, boxH, 2.2, 2.2, 'FD');
+
+  const kpis: { label: string; value: string; sub: string }[] = [
+    { label: 'ONE-TIME SETUP FEE', value: 'Rs. 0', sub: 'Zero migration charge' },
+    { label: 'EXPECTED MONTHLY', value: 'Rs. 100 - 450', sub: 'Inclusive of 18% GST' },
+    { label: 'APPROVED MONTHLY CAP', value: 'Rs. 1,000 / mo', sub: 'With Billing Alerts' },
+    { label: 'MAX ANNUAL CEILING', value: 'Rs. 6,000 - 12,000', sub: 'Actual ~Rs. 2.5k - 4.5k/yr' },
+  ];
+
+  const colW = contentWidth / 4;
+  kpis.forEach((kpi, idx) => {
+    const kx = margin + idx * colW;
+    if (idx > 0) {
+      doc.setDrawColor(51, 74, 114);
+      doc.setLineWidth(0.25);
+      doc.line(kx, y + 3.5, kx, y + boxH - 3.5);
+    }
+    doc.setFont('helvetica', 'bold');
+    doc.setFontSize(6.6);
+    doc.setTextColor(223, 194, 125); // #DFC27D gold
+    doc.text(kpi.label, kx + colW / 2, y + 6.2, { align: 'center' });
+
+    doc.setFont('helvetica', 'bold');
+    doc.setFontSize(10.2);
+    doc.setTextColor(255, 255, 255);
+    doc.text(kpi.value, kx + colW / 2, y + 12.8, { align: 'center' });
+
+    doc.setFont('helvetica', 'normal');
+    doc.setFontSize(6.8);
+    doc.setTextColor(203, 213, 225);
+    doc.text(kpi.sub, kx + colW / 2, y + 17.6, { align: 'center' });
+  });
+  y += boxH + 6.5;
+
+  // Section 5: Financial Controls & Activation
+  drawSectionHeading('5. COST GOVERNANCE, FINANCIAL CONTROLS & ACTIVATION REQUIREMENTS');
+  const controls = [
+    '1. Strictly Pay-As-You-Go: Days with portal usage under 50,000 reads cost Rs. 0 (smart browser caching already active).',
+    '2. Automated Budget Alerts: Google Cloud Billing email alerts configured at Rs. 300 (50%), Rs. 600 (80%), and Rs. 1,000 (100%).',
+    '3. Direct Official GST Invoice: Billed directly by Google Cloud India (zero vendor markup; company GSTIN eligible for ITC).',
+    '4. Instant Zero-Downtime Activation: Corporate Credit/Debit Card linked on Google Cloud Console (~15 mins, no lock-in).',
+  ];
+  doc.setFont('helvetica', 'normal');
+  doc.setFontSize(7.6);
+  doc.setTextColor(51, 65, 85);
+  controls.forEach((line) => {
+    doc.text(line, margin + 1.5, y);
+    y += 4.6;
+  });
+
+  // Approval & Sign-Off Block (anchored cleanly above footer)
+  const sigY = Math.max(y + 4, 240);
+  const sigGap = 4;
+  const sigW = (contentWidth - sigGap * 2) / 3;
+  const sigH = 29;
+  const signBoxes = [
+    {
+      role: 'PREPARED BY (HR / ADMIN)',
+      sub: params?.preparedBy ? params.preparedBy.slice(0, 28) : 'Name, Signature & Date',
+    },
+    { role: 'REVIEWED BY (ACCOUNTS)', sub: 'Name, Signature & Date' },
+    { role: 'APPROVED BY (MANAGEMENT)', sub: 'Director / Authorized Signatory' },
+  ];
+
+  signBoxes.forEach((box, idx) => {
+    const bx = margin + idx * (sigW + sigGap);
+    doc.setFillColor(255, 255, 255);
+    doc.setDrawColor(203, 213, 225);
+    doc.setLineWidth(0.3);
+    doc.roundedRect(bx, sigY, sigW, sigH, 1.8, 1.8, 'FD');
+
+    doc.setFont('helvetica', 'bold');
+    doc.setFontSize(6.9);
+    doc.setTextColor(15, 31, 61);
+    doc.text(box.role, bx + sigW / 2, sigY + 5.2, { align: 'center' });
+
+    doc.setDrawColor(148, 163, 184);
+    doc.setLineWidth(0.25);
+    doc.line(bx + 6, sigY + 20.5, bx + sigW - 6, sigY + 20.5);
+
+    doc.setFont('helvetica', 'normal');
+    doc.setFontSize(6.8);
+    doc.setTextColor(100, 116, 139);
+    doc.text(box.sub, bx + sigW / 2, sigY + 25.2, { align: 'center' });
+  });
+
+  drawCorporateFooter({
+    doc,
+    margin,
+    note: `Internal Budget Proposal (${refNo}) — Google Cloud Firestore Blaze Plan Upgrade for ${COMPANY_BRAND.brandName}.`,
+    pageNumber: 1,
+    totalPages: 1,
+  });
+
+  return doc;
+}
+
+export async function downloadCloudDatabaseQuotationPdf(params?: {
+  branchCount?: number;
+  preparedBy?: string;
+}): Promise<void> {
+  const logoDataUrl = await loadBrandLogoPngDataUrl();
+  const doc = buildCloudDatabaseQuotationPdfDoc({
+    logoDataUrl,
+    branchCount: params?.branchCount,
+    preparedBy: params?.preparedBy,
+  });
+  doc.save(`House_of_Muktai_Cloud_Database_Quotation_${getTodayIST()}.pdf`);
+}
+

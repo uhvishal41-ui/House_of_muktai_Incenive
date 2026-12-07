@@ -5,6 +5,7 @@ import {
   doc,
   getDoc,
   getDocs,
+  limit,
   onSnapshot,
   query,
   setDoc,
@@ -12,7 +13,14 @@ import {
   where,
   type Unsubscribe,
 } from 'firebase/firestore';
-import { auth, db, handleFirestoreError, OperationType } from '../lib/firebase';
+import {
+  auth,
+  db,
+  FIRESTORE_CACHE_TTL_MS,
+  getDocsSmartCached,
+  handleFirestoreError,
+  OperationType,
+} from '../lib/firebase';
 import {
   buildEmployeeSalarySlipPdfBytes,
   loadBrandLogoPngDataUrlPublic,
@@ -37,9 +45,19 @@ function sanitizeId(raw: string): string {
 // 1. EMPLOYEE ADVANCES & LOANS EMI TRACKER SERVICE
 // =========================================================================
 
-export async function listAllEmployeeLoans(): Promise<EmployeeLoan[]> {
+export async function listAllEmployeeLoans(
+  optionsOrMaxDocs?: number | { maxDocs?: number; forceServer?: boolean },
+): Promise<EmployeeLoan[]> {
+  const maxDocs =
+    typeof optionsOrMaxDocs === 'number' ? optionsOrMaxDocs : (optionsOrMaxDocs?.maxDocs ?? 1000);
+  const forceServer =
+    typeof optionsOrMaxDocs === 'object' ? optionsOrMaxDocs?.forceServer === true : false;
   try {
-    const snap = await getDocs(collection(db, 'employee_loans'));
+    const snap = await getDocsSmartCached(
+      'employee_loans',
+      query(collection(db, 'employee_loans'), limit(maxDocs)),
+      { ttlMs: FIRESTORE_CACHE_TTL_MS.OPERATIONS, forceServer },
+    );
     return snap.docs
       .map((d) => d.data() as EmployeeLoan)
       .sort((a, b) => b.createdAt.localeCompare(a.createdAt));

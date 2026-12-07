@@ -4,6 +4,7 @@ import {
   doc,
   getDoc,
   getDocs,
+  limit,
   onSnapshot,
   query,
   setDoc,
@@ -12,7 +13,14 @@ import {
   type QueryConstraint,
   type Unsubscribe,
 } from 'firebase/firestore';
-import { auth, db, handleFirestoreError, OperationType } from '../lib/firebase';
+import {
+  auth,
+  db,
+  FIRESTORE_CACHE_TTL_MS,
+  getDocsSmartCached,
+  handleFirestoreError,
+  OperationType,
+} from '../lib/firebase';
 import {
   isSalarySlipMonthVisibleToEmployees,
   resolveCanonicalDepartment,
@@ -315,9 +323,27 @@ async function writeSalaryAuditLog(params: {
 /**
  * Super Admin ONLY: Lists all published monthly salary slips sorted by newest month -> name.
  */
-export async function listAllSalarySlips(): Promise<SalarySlip[]> {
+export async function listAllSalarySlips(
+  optionsOrMaxDocs?: number | { monthKey?: string; maxDocs?: number; forceServer?: boolean },
+): Promise<SalarySlip[]> {
+  const maxDocs =
+    typeof optionsOrMaxDocs === 'number' ? optionsOrMaxDocs : (optionsOrMaxDocs?.maxDocs ?? 3000);
+  const monthKey =
+    typeof optionsOrMaxDocs === 'object' ? optionsOrMaxDocs?.monthKey?.trim() || undefined : undefined;
+  const forceServer =
+    typeof optionsOrMaxDocs === 'object' ? optionsOrMaxDocs?.forceServer === true : false;
   try {
-    const snap = await getDocs(collection(db, 'salary_slips'));
+    const snap = monthKey
+      ? await getDocsSmartCached(
+          `salary_slips:${monthKey}`,
+          query(collection(db, 'salary_slips'), where('monthKey', '==', monthKey), limit(maxDocs)),
+          { ttlMs: FIRESTORE_CACHE_TTL_MS.SALARY_SLIPS, forceServer },
+        )
+      : await getDocsSmartCached(
+          'salary_slips:ALL',
+          query(collection(db, 'salary_slips'), limit(maxDocs)),
+          { ttlMs: FIRESTORE_CACHE_TTL_MS.SALARY_SLIPS, forceServer },
+        );
     return snap.docs
       .map((d) => d.data() as SalarySlip)
       .sort(

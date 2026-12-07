@@ -3,6 +3,7 @@ import {
   deleteDoc,
   doc,
   getDocs,
+  limit,
   onSnapshot,
   query,
   setDoc,
@@ -11,7 +12,14 @@ import {
   where,
   writeBatch,
 } from 'firebase/firestore';
-import { auth, db, handleFirestoreError, OperationType } from '../lib/firebase';
+import {
+  auth,
+  db,
+  FIRESTORE_CACHE_TTL_MS,
+  getDocsSmartCached,
+  handleFirestoreError,
+  OperationType,
+} from '../lib/firebase';
 import { isMonthVisibleToEmployees } from '../lib/departmentLeaderboardEngine';
 import { fetchPortalVisibilitySettings } from './departmentVisibilityService';
 import type {
@@ -66,9 +74,19 @@ async function writeOpsAuditLog(params: {
 // 1. PAYOUT SETTLEMENT TRACKING (payout_records)
 // =========================================================================
 
-export async function listAllPayoutRecords(): Promise<PayoutRecord[]> {
+export async function listAllPayoutRecords(
+  optionsOrMaxDocs?: number | { maxDocs?: number; forceServer?: boolean },
+): Promise<PayoutRecord[]> {
+  const maxDocs =
+    typeof optionsOrMaxDocs === 'number' ? optionsOrMaxDocs : (optionsOrMaxDocs?.maxDocs ?? 2000);
+  const forceServer =
+    typeof optionsOrMaxDocs === 'object' ? optionsOrMaxDocs?.forceServer === true : false;
   try {
-    const snap = await getDocs(collection(db, 'payout_records'));
+    const snap = await getDocsSmartCached(
+      'payout_records',
+      query(collection(db, 'payout_records'), limit(maxDocs)),
+      { ttlMs: FIRESTORE_CACHE_TTL_MS.OPERATIONS, forceServer },
+    );
     return snap.docs
       .map((d) => d.data() as PayoutRecord)
       .sort((a, b) => b.updatedAt.localeCompare(a.updatedAt));
@@ -385,9 +403,19 @@ export async function syncOperationalAuthUids(employees: Employee[]): Promise<{
 // 2. AUDITED BONUS / DEDUCTION / ADVANCE ADJUSTMENTS (incentive_adjustments)
 // =========================================================================
 
-export async function listAllAdjustments(): Promise<IncentiveAdjustment[]> {
+export async function listAllAdjustments(
+  optionsOrMaxDocs?: number | { maxDocs?: number; forceServer?: boolean },
+): Promise<IncentiveAdjustment[]> {
+  const maxDocs =
+    typeof optionsOrMaxDocs === 'number' ? optionsOrMaxDocs : (optionsOrMaxDocs?.maxDocs ?? 1000);
+  const forceServer =
+    typeof optionsOrMaxDocs === 'object' ? optionsOrMaxDocs?.forceServer === true : false;
   try {
-    const snap = await getDocs(collection(db, 'incentive_adjustments'));
+    const snap = await getDocsSmartCached(
+      'incentive_adjustments',
+      query(collection(db, 'incentive_adjustments'), limit(maxDocs)),
+      { ttlMs: FIRESTORE_CACHE_TTL_MS.OPERATIONS, forceServer },
+    );
     return snap.docs
       .map((d) => d.data() as IncentiveAdjustment)
       .sort((a, b) => b.createdAt.localeCompare(a.createdAt));
@@ -562,9 +590,19 @@ export async function voidIncentiveAdjustment(adjustmentId: string): Promise<voi
 // 3. MONTHLY SALES TARGETS (sales_targets)
 // =========================================================================
 
-export async function listAllSalesTargets(): Promise<SalesTarget[]> {
+export async function listAllSalesTargets(
+  optionsOrMaxDocs?: number | { maxDocs?: number; forceServer?: boolean },
+): Promise<SalesTarget[]> {
+  const maxDocs =
+    typeof optionsOrMaxDocs === 'number' ? optionsOrMaxDocs : (optionsOrMaxDocs?.maxDocs ?? 1000);
+  const forceServer =
+    typeof optionsOrMaxDocs === 'object' ? optionsOrMaxDocs?.forceServer === true : false;
   try {
-    const snap = await getDocs(collection(db, 'sales_targets'));
+    const snap = await getDocsSmartCached(
+      'sales_targets',
+      query(collection(db, 'sales_targets'), limit(maxDocs)),
+      { ttlMs: FIRESTORE_CACHE_TTL_MS.OPERATIONS, forceServer },
+    );
     return snap.docs
       .map((d) => d.data() as SalesTarget)
       .sort((a, b) => b.monthKey.localeCompare(a.monthKey) || a.branchName.localeCompare(b.branchName));
@@ -806,9 +844,19 @@ export async function deleteSalesTarget(targetId: string): Promise<void> {
 // 4. EMPLOYEE QUERY / DISPUTE TICKETS (employee_queries)
 // =========================================================================
 
-export async function listAllEmployeeQueries(): Promise<EmployeeQuery[]> {
+export async function listAllEmployeeQueries(
+  optionsOrMaxDocs?: number | { maxDocs?: number; forceServer?: boolean },
+): Promise<EmployeeQuery[]> {
+  const maxDocs =
+    typeof optionsOrMaxDocs === 'number' ? optionsOrMaxDocs : (optionsOrMaxDocs?.maxDocs ?? 500);
+  const forceServer =
+    typeof optionsOrMaxDocs === 'object' ? optionsOrMaxDocs?.forceServer === true : false;
   try {
-    const snap = await getDocs(collection(db, 'employee_queries'));
+    const snap = await getDocsSmartCached(
+      'employee_queries',
+      query(collection(db, 'employee_queries'), limit(maxDocs)),
+      { ttlMs: FIRESTORE_CACHE_TTL_MS.OPERATIONS, forceServer },
+    );
     return snap.docs
       .map((d) => d.data() as EmployeeQuery)
       .sort((a, b) => b.createdAt.localeCompare(a.createdAt));

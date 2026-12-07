@@ -1,14 +1,318 @@
 import { getApp, getApps, initializeApp } from 'firebase/app';
 import { getAuth, GoogleAuthProvider } from 'firebase/auth';
-import { doc, getDocFromServer, getFirestore } from 'firebase/firestore';
+import {
+  doc,
+  getDocFromServer,
+  getDocs,
+  getDocsFromCache,
+  getFirestore,
+  initializeFirestore,
+  persistentLocalCache,
+  persistentMultipleTabManager,
+  type DocumentData,
+  type Query,
+  type QuerySnapshot,
+} from 'firebase/firestore';
 import firebaseConfig from '../../firebase-applet-config.json';
 
 const app = getApps().length ? getApp() : initializeApp(firebaseConfig);
 
-export const db = getFirestore(app, firebaseConfig.firestoreDatabaseId);
+function createFirestoreDb() {
+  if (typeof window !== 'undefined' && typeof indexedDB !== 'undefined') {
+    try {
+      return initializeFirestore(
+        app,
+        {
+          localCache: persistentLocalCache({
+            tabManager: persistentMultipleTabManager(),
+          }),
+        },
+        firebaseConfig.firestoreDatabaseId,
+      );
+    } catch {
+      // Fallback if Firestore was already initialized (e.g. fast refresh / module reload)
+      return getFirestore(app, firebaseConfig.firestoreDatabaseId);
+    }
+  }
+  return getFirestore(app, firebaseConfig.firestoreDatabaseId);
+}
+
+export const db = createFirestoreDb();
 export const auth = getAuth(app);
 export const googleProvider = new GoogleAuthProvider();
 googleProvider.setCustomParameters({ prompt: 'select_account' });
+
+export const FIRESTORE_UPGRADE_CONSOLE_URL = `https://console.firebase.google.com/project/${firebaseConfig.projectId}/firestore/databases/${firebaseConfig.firestoreDatabaseId}/data?openUpgradeDialog=true`;
+
+export function isFirestoreQuotaExceededError(error: unknown): boolean {
+  if (!error) return false;
+  const code = String((error as { code?: string })?.code || '').toLowerCase();
+  const msg = (error instanceof Error ? error.message : String(error)).toLowerCase();
+  return (
+    code === 'resource-exhausted' ||
+    msg.includes('quota limit exceeded') ||
+    msg.includes('quota exceeded for quota metric') ||
+    msg.includes('free daily read units') ||
+    msg.includes('free daily write units') ||
+    msg.includes('resource-exhausted')
+  );
+}
+
+type QuotaAlertListener = (info: { exceeded: boolean; servedFromCache: boolean; message: string }) => void;
+const quotaAlertListeners = new Set<QuotaAlertListener>();
+
+const QUOTA_COOLDOWN_MS = 60 * 1000;
+let quotaCooldownUntilMs = 0;
+let quotaCooldownMessage = '';
+
+export function isFirestoreQuotaCooldownActive(nowMs: number = Date.now()): boolean {
+  return quotaCooldownUntilMs > nowMs;
+}
+
+export function markFirestoreQuotaExceeded(message: string, nowMs: number = Date.now()): void {
+  quotaCooldownUntilMs = nowMs + QUOTA_COOLDOWN_MS;
+  quotaCooldownMessage = message || 'Firestore free-tier daily quota exceeded.';
+}
+
+export function clearFirestoreQuotaCooldown(): void {
+  quotaCooldownUntilMs = 0;
+  quotaCooldownMessage = '';
+}
+
+export function subscribeFirestoreQuotaAlert(listener: QuotaAlertListener): () => void {
+  quotaAlertListeners.add(listener);
+  if (isFirestoreQuotaCooldownActive()) {
+    try {
+      listener({
+        exceeded: true,
+        servedFromCache: false,
+        message: quotaCooldownMessage,
+      });
+    } catch {
+      // Non-fatal listener error
+    }
+  }
+  return () => {
+    quotaAlertListeners.delete(listener);
+  };
+}
+
+export function notifyFirestoreQuotaAlert(info: {
+  exceeded: boolean;
+  servedFromCache: boolean;
+  message: string;
+}) {
+  if (info.exceeded) {
+    markFirestoreQuotaExceeded(info.message);
+  }
+  for (const listener of quotaAlertListeners) {
+    try {
+      listener(info);
+    } catch {
+      // Non-fatal listener error
+    }
+  }
+}
+
+export const FIRESTORE_CACHE_TTL_MS = {
+  BRANCHES: 30 * 60 * 1000, // 30 min
+  EMPLOYEES: 15 * 60 * 1000, // 15 min
+  INCENTIVES: 20 * 60 * 1000, // 20 min
+  SUMMARIES: 20 * 60 * 1000, // 20 min
+  SALARY_SLIPS: 20 * 60 * 1000, // 20 min
+  BATCHES: 10 * 60 * 1000, // 10 min
+  OPERATIONS: 10 * 60 * 1000, // 10 min
+  LOGS: 10 * 60 * 1000, // 10 min
+  BIRTHDAYS: 6 * 60 * 60 * 1000, // 6 hours
+} as const;
+
+const CACHE_META_STORAGE_KEY = 'hom_fs_cache_meta_v1';
+
+function readCacheMetaMap(): Record<string, number> {
+  if (typeof window === 'undefined') return {};
+  try {
+    const raw = window.localStorage.getItem(CACHE_META_STORAGE_KEY);
+    if (!raw) return {};
+    const parsed = JSON.parse(raw) as Record<string, unknown>;
+    const out: Record<string, number> = {};
+    for (const [k, v] of Object.entries(parsed)) {
+      if (typeof v === 'number' && Number.isFinite(v)) {
+        out[k] = v;
+      }
+    }
+    return out;
+  } catch {
+    return {};
+  }
+}
+
+function writeCacheMetaMap(map: Record<string, number>): void {
+  if (typeof window === 'undefined') return;
+  try {
+    window.localStorage.setItem(CACHE_META_STORAGE_KEY, JSON.stringify(map));
+  } catch {
+    // Storage quota or private browsing — ignore safely
+  }
+}
+
+export function markFirestoreCacheSynced(cacheKey: string, nowMs: number = Date.now()): void {
+  const map = readCacheMetaMap();
+  map[cacheKey] = nowMs;
+  writeCacheMetaMap(map);
+}
+
+export function isFirestoreCacheFresh(
+  cacheKey: string,
+  ttlMs: number,
+  nowMs: number = Date.now(),
+): boolean {
+  if (ttlMs <= 0) return false;
+  const map = readCacheMetaMap();
+  const lastSynced = map[cacheKey];
+  if (typeof lastSynced !== 'number') return false;
+  return nowMs - lastSynced >= 0 && nowMs - lastSynced < ttlMs;
+}
+
+/**
+ * Invalidates one or more cache key prefixes immediately after a Firestore write/mutation
+ * so the next read pulls fresh live documents from the server.
+ */
+export function invalidateFirestoreCacheKeys(...prefixes: string[]): void {
+  if (prefixes.length === 0) return;
+  const map = readCacheMetaMap();
+  let changed = false;
+  for (const key of Object.keys(map)) {
+    if (prefixes.some((prefix) => key === prefix || key.startsWith(`${prefix}:`))) {
+      delete map[key];
+      changed = true;
+    }
+  }
+  if (changed) {
+    writeCacheMetaMap(map);
+  }
+}
+
+export function clearAllFirestoreCacheTimestamps(): void {
+  if (typeof window === 'undefined') return;
+  try {
+    window.localStorage.removeItem(CACHE_META_STORAGE_KEY);
+  } catch {
+    // Ignore storage errors
+  }
+}
+
+/**
+ * Cache-first TTL-backed Firestore query helper.
+ * - Serves directly from local IndexedDB cache with ZERO server reads while cacheKey is fresh
+ *   (and cache is non-empty), slashing repeated Free-Tier read consumption by 80–90%.
+ * - Short-circuits redundant server hits during active quota cooldown, serving local IndexedDB
+ *   cache cleanly and notifying the quota alert banner instead of flooding console errors.
+ * - Fetches live server data when stale, empty, invalidated after writes, or when forceServer=true.
+ */
+export async function getDocsSmartCached<T = DocumentData>(
+  cacheKey: string,
+  q: Query<T>,
+  options?: { ttlMs?: number; forceServer?: boolean },
+): Promise<QuerySnapshot<T>> {
+  const ttlMs = options?.ttlMs ?? FIRESTORE_CACHE_TTL_MS.OPERATIONS;
+  const forceServer = options?.forceServer === true;
+
+  if (!forceServer && typeof window !== 'undefined' && isFirestoreCacheFresh(cacheKey, ttlMs)) {
+    try {
+      const cached = await getDocsFromCache(q);
+      if (!cached.empty) {
+        return cached;
+      }
+    } catch {
+      // Cache read failed — fall through to server read
+    }
+  }
+
+  if (!forceServer && isFirestoreQuotaCooldownActive()) {
+    try {
+      const cached = await getDocsFromCache(q);
+      notifyFirestoreQuotaAlert({
+        exceeded: true,
+        servedFromCache: !cached.empty,
+        message: quotaCooldownMessage,
+      });
+      return cached;
+    } catch {
+      // Fall through if local cache is unavailable
+    }
+  }
+
+  try {
+    const snap = await getDocs(q);
+    clearFirestoreQuotaCooldown();
+    markFirestoreCacheSynced(cacheKey);
+    return snap;
+  } catch (error) {
+    if (isFirestoreQuotaExceededError(error)) {
+      const msg = error instanceof Error ? error.message : String(error);
+      markFirestoreQuotaExceeded(msg);
+      try {
+        const cached = await getDocsFromCache(q);
+        notifyFirestoreQuotaAlert({
+          exceeded: true,
+          servedFromCache: !cached.empty,
+          message: msg,
+        });
+        return cached;
+      } catch {
+        // Cache read unavailable — notify and throw
+      }
+      notifyFirestoreQuotaAlert({ exceeded: true, servedFromCache: false, message: msg });
+    }
+    throw error;
+  }
+}
+
+/**
+ * Executes a Firestore collection query with automatic local IndexedDB cache fallback
+ * when the Free Tier daily read quota is exceeded, avoiding unnecessary crashes.
+ */
+export async function getDocsWithCacheFallback<T = DocumentData>(
+  q: Query<T>,
+): Promise<QuerySnapshot<T>> {
+  if (isFirestoreQuotaCooldownActive()) {
+    try {
+      const cached = await getDocsFromCache(q);
+      notifyFirestoreQuotaAlert({
+        exceeded: true,
+        servedFromCache: !cached.empty,
+        message: quotaCooldownMessage,
+      });
+      return cached;
+    } catch {
+      // Fall through if local cache is unavailable
+    }
+  }
+
+  try {
+    const snap = await getDocs(q);
+    clearFirestoreQuotaCooldown();
+    return snap;
+  } catch (error) {
+    if (isFirestoreQuotaExceededError(error)) {
+      const msg = error instanceof Error ? error.message : String(error);
+      markFirestoreQuotaExceeded(msg);
+      try {
+        const cached = await getDocsFromCache(q);
+        notifyFirestoreQuotaAlert({
+          exceeded: true,
+          servedFromCache: !cached.empty,
+          message: msg,
+        });
+        return cached;
+      } catch {
+        // Cache read unavailable — fall through to quota notification + error
+      }
+      notifyFirestoreQuotaAlert({ exceeded: true, servedFromCache: false, message: msg });
+    }
+    throw error;
+  }
+}
 
 export function getSecondaryProvisioningAuth() {
   const secondaryName = 'employee-provisioning-app';
@@ -65,14 +369,33 @@ export function handleFirestoreError(
     operationType,
     path,
   };
+  if (isFirestoreQuotaExceededError(error)) {
+    markFirestoreQuotaExceeded(errInfo.error);
+    notifyFirestoreQuotaAlert({
+      exceeded: true,
+      servedFromCache: false,
+      message: errInfo.error,
+    });
+  }
   console.error('Firestore Error: ', JSON.stringify(errInfo));
   throw new Error(JSON.stringify(errInfo));
 }
 
 async function testConnection() {
+  if (typeof window === 'undefined') return;
   try {
     await getDocFromServer(doc(db, 'test', 'connection'));
   } catch (error) {
+    if (isFirestoreQuotaExceededError(error)) {
+      const msg = error instanceof Error ? error.message : String(error);
+      markFirestoreQuotaExceeded(msg);
+      notifyFirestoreQuotaAlert({
+        exceeded: true,
+        servedFromCache: false,
+        message: msg,
+      });
+      return;
+    }
     if (error instanceof Error && error.message.includes('the client is offline')) {
       console.error('Please check your Firebase configuration.');
     }

@@ -137,7 +137,10 @@ export function AdminOverview({
   const activeMonthlySummaries = useMemo(
     () =>
       monthlySummaries.filter(
-        (s) => s.sourceType !== 'NO_DATA' && publishedDailyMonthlyMonthKeys.has(s.monthKey),
+        (s) =>
+          s.sourceType !== 'NO_DATA' &&
+          (publishedDailyMonthlyMonthKeys.size === 0 ||
+            publishedDailyMonthlyMonthKeys.has(s.monthKey)),
       ),
     [monthlySummaries, publishedDailyMonthlyMonthKeys],
   );

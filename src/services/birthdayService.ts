@@ -2,6 +2,7 @@ import {
   collection,
   doc,
   getDocs,
+  limit,
   onSnapshot,
   query,
   setDoc,
@@ -9,7 +10,14 @@ import {
   where,
   writeBatch,
 } from 'firebase/firestore';
-import { auth, db, handleFirestoreError, OperationType } from '../lib/firebase';
+import {
+  auth,
+  db,
+  FIRESTORE_CACHE_TTL_MS,
+  getDocsSmartCached,
+  handleFirestoreError,
+  OperationType,
+} from '../lib/firebase';
 import {
   buildBirthdayProfileFromEmployee,
   buildDeterministicWishId,
@@ -56,28 +64,37 @@ async function writeBirthdayAuditLog(params: {
 }
 
 /**
- * Real-time subscription to active 12-branch birthday profiles (privacy-isolated MM-DD only).
+ * Quota-optimized 12-branch birthday directory loader (privacy-isolated MM-DD only).
+ * Uses 6-hour local IndexedDB cache-first reads instead of an open live listener so hundreds
+ * of daily employee logins do not burn 500+ Firestore read units per login.
  * Enforces `where('active', '==', true)` to align 1:1 with Firestore Rules Pillar 8.
  */
 export function subscribeActiveBirthdayProfiles(
   onData: (profiles: BirthdayProfile[]) => void,
 ): Unsubscribe {
-  const q = query(collection(db, 'birthday_profiles'), where('active', '==', true));
-  return onSnapshot(
-    q,
-    (snap) => {
-      const list = snap.docs.map((d) => d.data() as BirthdayProfile);
-      onData(list);
-    },
-    (error) => {
+  let cancelled = false;
+  const q = query(collection(db, 'birthday_profiles'), where('active', '==', true), limit(1000));
+  void getDocsSmartCached('birthday_profiles:active', q, {
+    ttlMs: FIRESTORE_CACHE_TTL_MS.BIRTHDAYS,
+  })
+    .then((snap) => {
+      if (!cancelled) {
+        onData(snap.docs.map((d) => d.data() as BirthdayProfile));
+      }
+    })
+    .catch((error) => {
       try {
         handleFirestoreError(error, OperationType.LIST, 'birthday_profiles');
       } catch {
         // Logged structurally
       }
-      onData([]);
-    },
-  );
+      if (!cancelled) {
+        onData([]);
+      }
+    });
+  return () => {
+    cancelled = true;
+  };
 }
 
 /**
