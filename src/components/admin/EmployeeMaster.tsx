@@ -14,6 +14,9 @@ import {
   FileText,
   Gift,
   KeyRound,
+  LayoutGrid,
+  List,
+  Maximize2,
   MessageCircle,
   Plus,
   Power,
@@ -77,6 +80,7 @@ import {
 } from '../../services/incentiveService';
 import { BirthdayWishingCardModal } from '../common/BirthdayWishingCardModal';
 import { BulkEmployeeMasterDrawer } from './BulkEmployeeMasterDrawer';
+import { EmployeePhotoModal, triggerEmployeePhotoDownload } from './EmployeePhotoModal';
 import { EmployeeProfileDrawer } from './EmployeeProfileDrawer';
 import type {
   Branch,
@@ -182,6 +186,10 @@ export function EmployeeMaster({
   >('ALL');
   const [statusFilter, setStatusFilter] = useState<'ALL' | 'ACTIVE' | 'INACTIVE'>('ALL');
   const [authFilter, setAuthFilter] = useState<'ALL' | 'PENDING' | 'ACTIVE'>('ALL');
+  const [photoFilter, setPhotoFilter] = useState<'ALL' | 'WITH_PHOTO' | 'MISSING_PHOTO'>('ALL');
+  const [viewMode, setViewMode] = useState<'table' | 'photos'>('table');
+  const [photoModalEmp, setPhotoModalEmp] = useState<Employee | null>(null);
+  const [refreshingPhotos, setRefreshingPhotos] = useState(false);
   const [showForm, setShowForm] = useState(false);
   const [editing, setEditing] = useState<Employee | null>(null);
   const [profileDrawerEmp, setProfileDrawerEmp] = useState<Employee | null>(null);
@@ -203,6 +211,7 @@ export function EmployeeMaster({
       setDepartmentFilter('ALL');
       setStatusFilter('ALL');
       setAuthFilter('ALL');
+      setPhotoFilter('ALL');
       return;
     }
     if (voiceFilter.searchQuery !== undefined) setSearch(voiceFilter.searchQuery);
@@ -463,14 +472,18 @@ export function EmployeeMaster({
   const masterStats = useMemo(() => {
     let activeCount = 0;
     let inactiveCount = 0;
+    let withPhotoCount = 0;
     for (const emp of employees) {
       if (emp.status === 'ACTIVE') activeCount += 1;
       else inactiveCount += 1;
+      if (emp.photoDataUrl) withPhotoCount += 1;
     }
     return {
       total: employees.length,
       activeCount,
       inactiveCount,
+      withPhotoCount,
+      missingPhotoCount: employees.length - withPhotoCount,
     };
   }, [employees]);
 
@@ -489,6 +502,11 @@ export function EmployeeMaster({
       authFilter === 'ALL' ||
       (authFilter === 'PENDING' && isPendingAuth) ||
       (authFilter === 'ACTIVE' && !isPendingAuth);
+    const hasPhoto = Boolean(e.photoDataUrl);
+    const matchesPhoto =
+      photoFilter === 'ALL' ||
+      (photoFilter === 'WITH_PHOTO' && hasPhoto) ||
+      (photoFilter === 'MISSING_PHOTO' && !hasPhoto);
     const q = search.toLowerCase();
     const matchesCustomFields =
       q &&
@@ -514,9 +532,24 @@ export function EmployeeMaster({
       matchesDept &&
       matchesStatus &&
       matchesAuth &&
+      matchesPhoto &&
       matchesQuery
     );
   });
+
+  const filteredWithPhoto = useMemo(
+    () => filtered.filter((emp) => Boolean(emp.photoDataUrl)),
+    [filtered],
+  );
+
+  const handleSyncLatestPhotos = async () => {
+    setRefreshingPhotos(true);
+    try {
+      await onRefresh();
+    } finally {
+      setRefreshingPhotos(false);
+    }
+  };
 
   const openCreate = () => {
     const nextNum = String(employees.length + 1).padStart(3, '0');
@@ -1321,6 +1354,21 @@ export function EmployeeMaster({
             <span className="text-slate-500">
               {masterStats.inactiveCount} Inactive
             </span>
+            <span className="text-slate-300">·</span>
+            <button
+              type="button"
+              onClick={() => {
+                setViewMode('photos');
+                setPhotoFilter((prev) => (prev === 'WITH_PHOTO' ? 'ALL' : 'WITH_PHOTO'));
+              }}
+              title="Open Employee Photo Gallery"
+              className="inline-flex items-center gap-1 text-[#0F1F3D] font-medium hover:underline cursor-pointer"
+            >
+              <Camera className="w-3.5 h-3.5 text-[#B8923A]" />
+              <span>
+                {masterStats.withPhotoCount}/{masterStats.total} Photos
+              </span>
+            </button>
             <span className="text-slate-300 hidden sm:inline">·</span>
             <span className="hidden sm:inline-flex items-center gap-1.5 text-slate-500">
               <ShieldCheck className="w-3.5 h-3.5 text-[#0F1F3D]" />
@@ -1606,6 +1654,67 @@ export function EmployeeMaster({
             <option value="ACTIVE">Login Active ({activeLoginCount})</option>
             <option value="PENDING">Pending Login ({pendingProvisionCount})</option>
           </select>
+        </div>
+
+        <div className="pt-2.5 border-t border-slate-100 flex flex-wrap items-center justify-between gap-2.5">
+          <div className="flex flex-wrap items-center gap-2">
+            <select
+              value={photoFilter}
+              onChange={(e) =>
+                setPhotoFilter(e.target.value as 'ALL' | 'WITH_PHOTO' | 'MISSING_PHOTO')
+              }
+              aria-label="Filter by profile photo status"
+              className="h-8 px-2.5 rounded-lg border border-slate-300 bg-white text-xs text-slate-700"
+            >
+              <option value="ALL">All Profile Photos ({employees.length})</option>
+              <option value="WITH_PHOTO">With Profile Photo ({masterStats.withPhotoCount})</option>
+              <option value="MISSING_PHOTO">Missing Photo ({masterStats.missingPhotoCount})</option>
+            </select>
+
+            <button
+              type="button"
+              disabled={refreshingPhotos}
+              onClick={() => void handleSyncLatestPhotos()}
+              title="Fetch latest employee profile photos from cloud"
+              className="h-8 px-2.5 rounded-lg border border-slate-200 bg-white hover:bg-slate-50 text-xs font-medium text-slate-700 inline-flex items-center gap-1.5 whitespace-nowrap cursor-pointer disabled:opacity-50"
+            >
+              <RefreshCw
+                className={`w-3.5 h-3.5 text-[#B8923A] ${refreshingPhotos ? 'animate-spin' : ''}`}
+              />
+              <span>{refreshingPhotos ? 'Syncing...' : 'Refresh Photos'}</span>
+            </button>
+          </div>
+
+          <div
+            className="inline-flex items-center gap-1 p-1 rounded-lg bg-slate-100 border border-slate-200/80"
+            role="group"
+            aria-label="Employee Master View Mode"
+          >
+            <button
+              type="button"
+              onClick={() => setViewMode('table')}
+              className={`h-7 px-2.5 rounded-md text-xs font-medium inline-flex items-center gap-1.5 whitespace-nowrap cursor-pointer transition-colors ${
+                viewMode === 'table'
+                  ? 'bg-white text-[#0F1F3D] shadow-2xs'
+                  : 'text-slate-600 hover:text-slate-900'
+              }`}
+            >
+              <List className="w-3.5 h-3.5" />
+              <span>Table</span>
+            </button>
+            <button
+              type="button"
+              onClick={() => setViewMode('photos')}
+              className={`h-7 px-2.5 rounded-md text-xs font-medium inline-flex items-center gap-1.5 whitespace-nowrap cursor-pointer transition-colors ${
+                viewMode === 'photos'
+                  ? 'bg-white text-[#0F1F3D] shadow-2xs'
+                  : 'text-slate-600 hover:text-slate-900'
+              }`}
+            >
+              <LayoutGrid className="w-3.5 h-3.5 text-[#B8923A]" />
+              <span>Photo Gallery</span>
+            </button>
+          </div>
         </div>
       </div>
 
@@ -2674,11 +2783,12 @@ export function EmployeeMaster({
 
                 <div className="md:col-span-2 flex items-end">
                   <div className="w-full flex flex-wrap items-center gap-3 px-3 py-2 rounded-lg bg-slate-50 border border-slate-200">
-                    <div className="w-9 h-9 rounded-full bg-[#0F1F3D] text-[#DFC27D] font-bold text-xs flex items-center justify-center overflow-hidden border border-[#B8923A]/50 shrink-0">
+                    <div className="w-11 h-11 rounded-full bg-[#0F1F3D] text-[#DFC27D] font-bold text-xs flex items-center justify-center overflow-hidden border border-[#B8923A]/50 shrink-0">
                       {photoDataUrl ? (
                         <img
                           src={photoDataUrl}
                           alt={fullName || 'Preview'}
+                          referrerPolicy="no-referrer"
                           className="w-full h-full object-cover"
                         />
                       ) : (
@@ -2695,6 +2805,16 @@ export function EmployeeMaster({
                         className="hidden"
                       />
                     </label>
+                    {photoDataUrl && editing && (
+                      <button
+                        type="button"
+                        onClick={() => setPhotoModalEmp({ ...editing, photoDataUrl })}
+                        className="h-8 px-2.5 rounded-lg border border-slate-300 bg-white hover:bg-slate-100 text-xs font-medium text-[#0F1F3D] inline-flex items-center gap-1 cursor-pointer"
+                      >
+                        <Maximize2 className="w-3.5 h-3.5 text-[#B8923A]" />
+                        <span>View</span>
+                      </button>
+                    )}
                     {photoDataUrl && (
                       <button
                         type="button"
@@ -2965,6 +3085,106 @@ export function EmployeeMaster({
               Create employee accounts or register new candidates during ERP Excel import.
             </p>
           </div>
+        ) : viewMode === 'photos' ? (
+          <div
+            data-testid="admin-employee-photo-gallery"
+            className="p-4 sm:p-5 grid grid-cols-2 sm:grid-cols-3 md:grid-cols-4 xl:grid-cols-5 gap-4"
+          >
+            {filtered.map((emp) => {
+              const initials =
+                emp.fullName
+                  .split(' ')
+                  .filter(Boolean)
+                  .map((s) => s[0])
+                  .join('')
+                  .slice(0, 2)
+                  .toUpperCase() || 'EM';
+              return (
+                <div
+                  key={emp.employeeId}
+                  className="rounded-xl border border-slate-200 bg-white overflow-hidden flex flex-col hover:border-[#B8923A]/70 transition-colors"
+                >
+                  <button
+                    type="button"
+                    onClick={() => setPhotoModalEmp(emp)}
+                    title={
+                      emp.photoDataUrl
+                        ? `View full profile photo of ${emp.fullName}`
+                        : `No profile photo uploaded yet for ${emp.fullName}`
+                    }
+                    className="group relative aspect-square w-full bg-slate-100 overflow-hidden flex items-center justify-center cursor-pointer"
+                  >
+                    {emp.photoDataUrl ? (
+                      <>
+                        <img
+                          src={emp.photoDataUrl}
+                          alt={`${emp.fullName} profile photo`}
+                          referrerPolicy="no-referrer"
+                          className="w-full h-full object-cover group-hover:scale-105 transition-transform duration-200"
+                        />
+                        <span className="absolute inset-x-0 bottom-0 py-1.5 px-2 bg-gradient-to-t from-[#0F1F3D]/85 via-[#0F1F3D]/45 to-transparent text-white text-[11px] font-medium flex items-center justify-center gap-1 opacity-0 group-hover:opacity-100 transition-opacity">
+                          <Maximize2 className="w-3 h-3 text-[#DFC27D]" />
+                          <span>View Full Size</span>
+                        </span>
+                      </>
+                    ) : (
+                      <div className="flex flex-col items-center justify-center text-center px-3">
+                        <div className="w-14 h-14 rounded-full bg-[#0F1F3D] text-[#DFC27D] text-base font-bold flex items-center justify-center border border-[#B8923A]/50">
+                          {initials}
+                        </div>
+                        <span className="text-[11px] text-slate-400 mt-2">Photo Pending</span>
+                      </div>
+                    )}
+                  </button>
+
+                  <div className="p-3 flex-1 flex flex-col justify-between gap-2">
+                    <div className="min-w-0">
+                      <p className="text-xs font-semibold text-slate-900 truncate">
+                        {emp.fullName}
+                      </p>
+                      <p className="text-[11px] text-slate-500 truncate mt-0.5">
+                        {emp.branchName}
+                        {emp.departmentName ? ` · ${emp.departmentName}` : ''}
+                      </p>
+                      <p className="text-[10px] font-mono text-slate-400 truncate tabular-nums mt-0.5">
+                        {emp.employeeId} · {emp.status}
+                      </p>
+                    </div>
+
+                    <div className="pt-2 border-t border-slate-100 flex items-center justify-between gap-2">
+                      <button
+                        type="button"
+                        onClick={() => setProfileDrawerEmp(emp)}
+                        className="text-[11px] font-semibold text-[#0F1F3D] hover:underline inline-flex items-center gap-1 cursor-pointer"
+                      >
+                        <Eye className="w-3 h-3" />
+                        <span>Profile</span>
+                      </button>
+                      {emp.photoDataUrl ? (
+                        <button
+                          type="button"
+                          onClick={() => triggerEmployeePhotoDownload(emp)}
+                          title="Download employee profile photo"
+                          className="text-[11px] font-medium text-[#9A7625] hover:text-[#0F1F3D] hover:underline inline-flex items-center gap-1 cursor-pointer"
+                        >
+                          <Download className="w-3 h-3" />
+                          <span>Save</span>
+                        </button>
+                      ) : (
+                        <button
+                          type="button"
+                          onClick={() => openEdit(emp)}
+                          className="text-[11px] font-medium text-slate-500 hover:text-[#0F1F3D] hover:underline cursor-pointer"
+                        >
+                          Upload
+                        </button>
+                      )}
+                    </div>
+                  </div>
+                </div>
+              );
+            })}
+          </div>
         ) : (
           <div className="overflow-x-auto">
             <table className="w-full text-left border-collapse">
@@ -3005,24 +3225,42 @@ export function EmployeeMaster({
                   <tr key={emp.employeeId} className="hover:bg-slate-50/60 transition-colors">
                     <td className="py-2.5 px-4">
                       <div className="flex items-center gap-2.5">
-                        <div className="w-8 h-8 rounded-full bg-[#0F1F3D] text-[#DFC27D] text-[11px] font-bold flex items-center justify-center overflow-hidden border border-[#B8923A]/40 shrink-0">
+                        <button
+                          type="button"
+                          data-testid="employee-row-photo-btn"
+                          onClick={() =>
+                            emp.photoDataUrl ? setPhotoModalEmp(emp) : setProfileDrawerEmp(emp)
+                          }
+                          title={
+                            emp.photoDataUrl
+                              ? `Click to view full profile photo of ${emp.fullName}`
+                              : `No photo uploaded yet · Click to view ${emp.fullName}'s profile`
+                          }
+                          className={`group relative w-9 h-9 rounded-full bg-[#0F1F3D] text-[#DFC27D] text-[11px] font-bold flex items-center justify-center overflow-hidden border shrink-0 cursor-pointer transition-all ${
+                            emp.photoDataUrl
+                              ? 'border-[#B8923A]/70 hover:ring-2 hover:ring-[#B8923A]/50 hover:scale-105'
+                              : 'border-[#B8923A]/35 opacity-90 hover:opacity-100'
+                          }`}
+                        >
                           {emp.photoDataUrl ? (
                             <img
                               src={emp.photoDataUrl}
-                              alt={emp.fullName}
+                              alt={`${emp.fullName} profile photo`}
+                              referrerPolicy="no-referrer"
                               className="w-full h-full object-cover"
                             />
                           ) : (
                             <span>
                               {emp.fullName
                                 .split(' ')
+                                .filter(Boolean)
                                 .map((s) => s[0])
                                 .join('')
                                 .slice(0, 2)
-                                .toUpperCase()}
+                                .toUpperCase() || 'EM'}
                             </span>
                           )}
-                        </div>
+                        </button>
                         <div className="min-w-0">
                           <div className="font-medium text-slate-900 truncate flex items-center gap-1.5">
                             <button
@@ -3134,6 +3372,17 @@ export function EmployeeMaster({
                     </td>
                     <td className="py-3 px-4 text-right whitespace-nowrap">
                       <div className="inline-flex items-center gap-3">
+                        {emp.photoDataUrl && (
+                          <button
+                            type="button"
+                            onClick={() => setPhotoModalEmp(emp)}
+                            title={`View full profile photo of ${emp.fullName}`}
+                            className="inline-flex items-center gap-1 text-xs font-semibold text-[#9A7625] hover:text-[#0F1F3D] hover:underline cursor-pointer"
+                          >
+                            <Camera className="w-3.5 h-3.5" />
+                            Photo
+                          </button>
+                        )}
                         <button
                           type="button"
                           onClick={() => setProfileDrawerEmp(emp)}
@@ -3440,6 +3689,17 @@ export function EmployeeMaster({
         employee={profileDrawerEmp}
         onClose={() => setProfileDrawerEmp(null)}
         onEdit={(emp) => openEdit(emp)}
+        onViewPhoto={(emp) => setPhotoModalEmp(emp)}
+      />
+
+      <EmployeePhotoModal
+        employee={photoModalEmp}
+        gallery={
+          photoModalEmp?.photoDataUrl ? filteredWithPhoto : filtered
+        }
+        onSelectEmployee={(emp) => setPhotoModalEmp(emp)}
+        onOpenProfile={(emp) => setProfileDrawerEmp(emp)}
+        onClose={() => setPhotoModalEmp(null)}
       />
 
       <BirthdayWishingCardModal

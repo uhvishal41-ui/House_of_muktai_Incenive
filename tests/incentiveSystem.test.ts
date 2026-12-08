@@ -7997,6 +7997,61 @@ test('98. Employee Dashboard Top-3 Priority KPI Cards (1. Ranking with ties, 2. 
   assert.ok(portalSrc.includes('<SalarySlipHomeCard'), 'Salary & Monthly Incentive preserves SalarySlipHomeCard');
 });
 
+// =========================================================================
+// TEST 99: Admin View of Employee Uploaded Profile Photos (Lightbox, Gallery, Drawer, Global Search)
+// =========================================================================
+test('99. Admin can view, filter, browse in gallery, and download employee-uploaded profile photos across Employee Master, Profile Drawer, and Global Search', async () => {
+  const { getEmployeePhotoDownloadFilename } = await import(
+    '../src/components/admin/EmployeePhotoModal.tsx'
+  );
+
+  // 1. Clean download filename helper preserves EMP ID, sanitized name, and exact MIME extension
+  assert.equal(
+    getEmployeePhotoDownloadFilename({
+      employeeId: 'EMP042',
+      fullName: 'Anita Popat Shingade',
+      photoDataUrl: 'data:image/jpeg;base64,/9j/4AAQSkZJRg==',
+    }),
+    'EMP042_Anita_Popat_Shingade_Photo.jpg',
+  );
+  assert.equal(
+    getEmployeePhotoDownloadFilename({
+      employeeId: 'EMP099',
+      fullName: 'Ramesh / Test',
+      photoDataUrl: 'data:image/webp;base64,UklGRh4AAABXRUJQ',
+    }),
+    'EMP099_Ramesh_Test_Photo.webp',
+  );
+
+  // 2. EmployeeMaster wires photo filter, Table/Photo Gallery view mode, clickable row avatar, Photo action, and EmployeePhotoModal
+  const masterSrc = fs.readFileSync(
+    path.resolve(process.cwd(), 'src/components/admin/EmployeeMaster.tsx'),
+    'utf-8',
+  );
+  assert.ok(masterSrc.includes('<EmployeePhotoModal'), 'EmployeeMaster mounts EmployeePhotoModal');
+  assert.ok(masterSrc.includes('data-testid="admin-employee-photo-gallery"'), 'EmployeeMaster includes Photo Gallery view');
+  assert.ok(masterSrc.includes('data-testid="employee-row-photo-btn"'), 'EmployeeMaster row avatar is clickable to view photo');
+  assert.ok(masterSrc.includes("value=\"WITH_PHOTO\""), 'EmployeeMaster includes With Profile Photo filter');
+  assert.ok(masterSrc.includes("value=\"MISSING_PHOTO\""), 'EmployeeMaster includes Missing Photo filter');
+
+  // 3. EmployeeProfileDrawer displays prominent Employee Profile Photo section with full-size view & download
+  const drawerSrc = fs.readFileSync(
+    path.resolve(process.cwd(), 'src/components/admin/EmployeeProfileDrawer.tsx'),
+    'utf-8',
+  );
+  assert.ok(drawerSrc.includes('data-testid="admin-drawer-profile-photo"'), 'EmployeeProfileDrawer includes dedicated Employee Profile Photo section');
+  assert.ok(drawerSrc.includes('View Full Photo'), 'EmployeeProfileDrawer offers View Full Photo button');
+  assert.ok(drawerSrc.includes('triggerEmployeePhotoDownload'), 'EmployeeProfileDrawer offers photo download');
+
+  // 4. AdminGlobalSearch renders employee profile photo thumbnails
+  const searchSrc = fs.readFileSync(
+    path.resolve(process.cwd(), 'src/components/admin/AdminGlobalSearch.tsx'),
+    'utf-8',
+  );
+  assert.ok(searchSrc.includes('emp.photoDataUrl'), 'AdminGlobalSearch displays employee profile photo thumbnails');
+});
+
+
 
 
 

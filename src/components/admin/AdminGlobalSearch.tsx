@@ -1,5 +1,5 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
-import { Building2, FileSpreadsheet, ReceiptIndianRupee, Search, Users, X } from 'lucide-react';
+import { Building2, FileSpreadsheet, ReceiptIndianRupee, Search, X } from 'lucide-react';
 import { AnimatePresence, motion } from 'motion/react';
 import { formatINRFromPaise, formatMonthLabel } from '../../lib/format';
 import type { Branch, Employee, ImportBatch, SalarySlip } from '../../types/incentive';
@@ -196,7 +196,26 @@ export function AdminGlobalSearch({
                             className="w-full px-2.5 py-2 rounded-lg hover:bg-slate-50 flex items-center justify-between gap-3 text-left cursor-pointer transition-colors"
                           >
                             <div className="flex items-center gap-2.5 min-w-0">
-                              <Users className="w-4 h-4 text-[#1E3A5F] shrink-0" />
+                              <div className="w-8 h-8 rounded-full bg-[#0F1F3D] text-[#DFC27D] text-[10px] font-bold flex items-center justify-center overflow-hidden border border-[#B8923A]/45 shrink-0">
+                                {emp.photoDataUrl ? (
+                                  <img
+                                    src={emp.photoDataUrl}
+                                    alt={emp.fullName}
+                                    referrerPolicy="no-referrer"
+                                    className="w-full h-full object-cover"
+                                  />
+                                ) : (
+                                  <span>
+                                    {emp.fullName
+                                      .split(' ')
+                                      .filter(Boolean)
+                                      .map((s) => s[0])
+                                      .join('')
+                                      .slice(0, 2)
+                                      .toUpperCase() || 'EM'}
+                                  </span>
+                                )}
+                              </div>
                               <div className="min-w-0">
                                 <p className="text-xs font-semibold text-[#0F1F3D] truncate">
                                   {emp.fullName}
