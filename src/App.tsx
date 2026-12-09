@@ -16,9 +16,14 @@ const AdminShell = lazy(() =>
 const EmployeePortal = lazy(() =>
   import('./components/staff/EmployeePortal').then((m) => ({ default: m.EmployeePortal })),
 );
+const CustomerDemandsPortal = lazy(() =>
+  import('./components/demands/CustomerDemandsPortal').then((m) => ({
+    default: m.CustomerDemandsPortal,
+  })),
+);
 
 function AppRouter() {
-  const { user, loading, isSuperAdmin, isDedicatedStaffApp, logout } = useAuth();
+  const { user, loading, isSuperAdmin, isDedicatedStaffApp, demandOnlyAccount, logout } = useAuth();
   const [introSplashDone, setIntroSplashDone] = useState<boolean>(() => {
     try {
       return sessionStorage.getItem('hom_splash_shown') === '1';
@@ -94,6 +99,14 @@ function AppRouter() {
     return (
       <Suspense fallback={<BrandSplashScreen subtitle="Loading Admin Console..." />}>
         <AdminShell />
+      </Suspense>
+    );
+  }
+
+  if (demandOnlyAccount) {
+    return (
+      <Suspense fallback={<BrandSplashScreen subtitle="Loading Customer Demands Portal..." />}>
+        <CustomerDemandsPortal />
       </Suspense>
     );
   }

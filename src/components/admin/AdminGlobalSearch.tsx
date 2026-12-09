@@ -15,6 +15,7 @@ export type AdminNavTab =
   | 'employees'
   | 'import'
   | 'history'
+  | 'customer-demands'
   | 'owner-access';
 
 interface Props {

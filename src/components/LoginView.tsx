@@ -13,6 +13,7 @@ export function LoginView() {
     portalMode,
     setPortalMode,
     adminAccessBlockedReason,
+    demandAccessBlockedReason,
     signInAdminWithGoogle,
     signInAdminWithCredentials,
     signInEmployeeWithLoginId,
@@ -38,7 +39,7 @@ export function LoginView() {
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
-  const visibleError = error || adminAccessBlockedReason;
+  const visibleError = error || adminAccessBlockedReason || demandAccessBlockedReason;
 
   const handleMainOwnerGoogleLogin = async () => {
     setError(null);

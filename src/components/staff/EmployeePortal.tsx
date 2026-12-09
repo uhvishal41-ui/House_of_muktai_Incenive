@@ -8,6 +8,7 @@ import {
   Calendar,
   Camera,
   Check,
+  ClipboardList,
   Eye,
   EyeOff,
   FileDown,
@@ -129,11 +130,26 @@ import { MandatorySelfieGate, SelfieCaptureWidget } from './MandatorySelfieGate'
 import { SalarySlipFullList, SalarySlipHomeCard } from './SalarySlipSection';
 import { StaffBirthdaysSection } from './StaffBirthdaysSection';
 
+import { fetchOwnCustomerDemandRole } from '../../services/customerDemandsService';
+import type { EffectiveDemandRoleContext } from '../../types/customerDemands';
+
 const EmployeeReportsTab = lazy(() =>
   import('./EmployeeReportsTab').then((m) => ({ default: m.EmployeeReportsTab })),
 );
+const CustomerDemandsWorkspace = lazy(() =>
+  import('../demands/CustomerDemandsWorkspace').then((m) => ({
+    default: m.CustomerDemandsWorkspace,
+  })),
+);
 
-type StaffTab = 'home' | 'statements' | 'reports' | 'branch-floor' | 'profile' | 'settings';
+type StaffTab =
+  | 'home'
+  | 'statements'
+  | 'reports'
+  | 'branch-floor'
+  | 'customer-demands'
+  | 'profile'
+  | 'settings';
 type ProfileSubView = 'details' | 'queries';
 type StatementsSubView = 'incentives' | 'salary';
 
@@ -283,14 +299,40 @@ export function EmployeePortal() {
     null,
   );
 
-  // Profile form state (H3 fix: structured ok/err feedback)
-  const [phone, setPhone] = useState(employeeProfile?.phone || '');
-  const [address, setAddress] = useState(employeeProfile?.address || '');
-  const [emergencyContact, setEmergencyContact] = useState(employeeProfile?.emergencyContact || '');
+  // Profile form state (simple contact details only)
+  const [phone, setPhone] = useState('');
+  const [address, setAddress] = useState('');
+  const [emergencyContact, setEmergencyContact] = useState('');
   const [profileSaving, setProfileSaving] = useState(false);
   const [profileMessage, setProfileMessage] = useState<{ type: 'ok' | 'err'; text: string } | null>(
     null,
   );
+
+  const [demandRoleContext, setDemandRoleContext] =
+    useState<EffectiveDemandRoleContext | null>(null);
+
+  useEffect(() => {
+    if (!employeeProfile) return;
+    setPhone(employeeProfile.phone || '');
+    setAddress(employeeProfile.address || '');
+    setEmergencyContact(employeeProfile.emergencyContact || '');
+  }, [employeeProfile]);
+
+  useEffect(() => {
+    if (!user?.uid || !employeeProfile) {
+      setDemandRoleContext(null);
+      return;
+    }
+    let cancelled = false;
+    void fetchOwnCustomerDemandRole(user.uid, employeeProfile).then((ctx) => {
+      if (!cancelled) {
+        setDemandRoleContext(ctx);
+      }
+    });
+    return () => {
+      cancelled = true;
+    };
+  }, [user?.uid, employeeProfile]);
 
   // Change password state
   const [newPassword, setNewPassword] = useState('');
@@ -621,12 +663,6 @@ export function EmployeePortal() {
     visibilitySettings,
   ]);
 
-  useEffect(() => {
-    setPhone(employeeProfile?.phone || '');
-    setAddress(employeeProfile?.address || '');
-    setEmergencyContact(employeeProfile?.emergencyContact || '');
-  }, [employeeProfile]);
-
   // Strictly partition Daily, Monthly, and Custom Period records
   const partitioned = useMemo(() => partitionEmployeeRecords(incentives), [incentives]);
 
@@ -954,7 +990,6 @@ export function EmployeePortal() {
     }
   };
 
-  // H3 Fix: Proper try/catch error feedback for profile save
   const handleProfileSave = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!employeeProfile) return;
@@ -969,9 +1004,11 @@ export function EmployeePortal() {
       await refreshEmployeeProfile();
       setProfileMessage({
         type: 'ok',
-        text: isMr
-          ? 'तुमची माहिती यशस्वीरित्या सेव्ह झाली.'
-          : 'Profile details updated successfully.',
+        text: isMr ? 'प्रोफाईल माहिती यशस्वीरित्या सेव्ह झाली.' : 'Profile updated successfully.',
+      });
+      pushToast(isMr ? 'प्रोफाईल सेव्ह झाले!' : 'Profile updated!', {
+        tone: 'success',
+        durationMs: 3000,
       });
     } catch (err) {
       setProfileMessage({
@@ -1420,6 +1457,11 @@ export function EmployeePortal() {
     ['statements', t.tabStatements],
     ['reports', t.tabHistory],
     ...(isBranchManager ? ([['branch-floor', isMr ? 'शाखा फ्लोर' : 'Branch Floor']] as Array<[StaffTab, string]>) : []),
+    ...(demandRoleContext
+      ? ([['customer-demands', isMr ? 'ग्राहक मागणी' : 'Customer Demands']] as Array<
+          [StaffTab, string]
+        >)
+      : []),
     ['profile', t.tabProfile],
     ['settings', t.tabSettings],
   ];
@@ -1436,6 +1478,11 @@ export function EmployeePortal() {
       : ([['reports', t.tabHistory, BarChart3, false]] as Array<
           [StaffTab, string, React.ComponentType<{ className?: string }>, boolean]
         >)),
+    ...(demandRoleContext
+      ? ([['customer-demands', isMr ? 'मागणी' : 'Demands', ClipboardList, false]] as Array<
+          [StaffTab, string, React.ComponentType<{ className?: string }>, boolean]
+        >)
+      : []),
     ['profile', t.tabProfile, User, openQueriesCount > 0],
     ['settings', t.tabSettings, Settings, false],
   ];
@@ -2794,10 +2841,7 @@ export function EmployeePortal() {
                 </div>
 
                 {profileSubView === 'details' ? (
-                  <form
-                    onSubmit={handleProfileSave}
-                    className="bg-white border border-slate-200/90 rounded-2xl p-4 sm:p-6 space-y-4 shadow-2xs max-w-2xl"
-                  >
+                  <div className="bg-white border border-slate-200/90 rounded-2xl p-4 sm:p-6 space-y-5 shadow-2xs max-w-3xl">
                     <div className="flex items-center justify-between gap-3 flex-wrap">
                       <div>
                         <h2 className="text-base font-semibold text-[#0F1F3D]">{t.profileTitle}</h2>
@@ -2806,7 +2850,7 @@ export function EmployeePortal() {
                       <button
                         type="button"
                         onClick={() => setSelfieModalOpen(true)}
-                        className="h-9 px-3 rounded-xl bg-[#FDF8EC] hover:bg-[#F7ECCF] border border-[#B8923A]/45 text-[#0F1F3D] text-xs font-semibold inline-flex items-center gap-1.5 transition-colors cursor-pointer"
+                        className="min-h-[40px] px-3.5 rounded-xl bg-[#FDF8EC] hover:bg-[#F7ECCF] border border-[#B8923A]/45 text-[#0F1F3D] text-xs font-semibold inline-flex items-center gap-1.5 transition-colors cursor-pointer"
                       >
                         <Camera className="w-3.5 h-3.5 text-[#9A7625]" />
                         <span>{isMr ? 'सेल्फी बदला' : 'Update Selfie'}</span>
@@ -2819,6 +2863,7 @@ export function EmployeePortal() {
                           <img
                             src={employeeProfile.photoDataUrl}
                             alt={employeeProfile.fullName}
+                            referrerPolicy="no-referrer"
                             className="w-full h-full object-cover"
                           />
                         ) : (
@@ -2837,29 +2882,17 @@ export function EmployeePortal() {
                       </div>
                     </div>
 
-                    {profileMessage && (
-                      <div
-                        role="alert"
-                        className={`p-3 rounded-xl border text-xs leading-relaxed ${
-                          profileMessage.type === 'ok'
-                            ? 'bg-emerald-50 border-emerald-200 text-emerald-800'
-                            : 'bg-red-50 border-red-200 text-red-800'
-                        }`}
-                      >
-                        {profileMessage.text}
-                      </div>
-                    )}
-
+                    {/* Company-Managed Official Employment Record (Read-Only) */}
                     <div className="grid grid-cols-2 sm:grid-cols-3 gap-3 text-xs bg-[#F8FAFC] p-4 rounded-xl border border-slate-200/70">
                       <div>
                         <span className="text-slate-500">{t.salesmanNo}</span>
-                        <p className="font-mono font-semibold text-[#0F1F3D] mt-0.5">
+                        <p className="font-mono font-semibold text-[#0F1F3D] mt-0.5 tabular-nums">
                           {employeeProfile!.employeeId}
                         </p>
                       </div>
                       <div>
                         <span className="text-slate-500">{t.loginId}</span>
-                        <p className="font-mono font-semibold text-[#0F1F3D] mt-0.5">
+                        <p className="font-mono font-semibold text-[#0F1F3D] mt-0.5 tabular-nums">
                           {employeeProfile!.loginId}
                         </p>
                       </div>
@@ -2868,7 +2901,7 @@ export function EmployeePortal() {
                           <span className="text-slate-500">
                             {isMr ? 'सेल्स आयडी (Sales ID)' : 'Sales ID'}
                           </span>
-                          <p className="font-mono font-semibold text-[#0F1F3D] mt-0.5">
+                          <p className="font-mono font-semibold text-[#0F1F3D] mt-0.5 tabular-nums">
                             {employeeProfile.saleId}
                           </p>
                         </div>
@@ -2898,121 +2931,90 @@ export function EmployeePortal() {
                           <span className="text-slate-500">
                             {isMr ? 'रुजू दिनांक (DOJ)' : 'Date of Joining'}
                           </span>
-                          <p className="font-mono font-semibold text-[#0F1F3D] mt-0.5">
+                          <p className="font-mono font-semibold text-[#0F1F3D] mt-0.5 tabular-nums">
                             {employeeProfile?.dateOfJoining || salarySlips[0]?.dateOfJoining}
                           </p>
                         </div>
                       )}
                     </div>
 
-                    {/* Read-Only Official Bank & Statutory Details Card (from Profile / Latest Salary Slip) */}
-                    {(employeeProfile?.bankName ||
-                      employeeProfile?.bankAccountMasked ||
-                      employeeProfile?.uanNumber ||
-                      employeeProfile?.pfNumber ||
-                      employeeProfile?.esicNumber ||
-                      employeeProfile?.panNumber ||
-                      salarySlips[0]?.bankName ||
-                      salarySlips[0]?.bankAccountMasked ||
-                      salarySlips[0]?.uanNumber ||
-                      salarySlips[0]?.pfNumber ||
-                      salarySlips[0]?.esicNumber ||
-                      salarySlips[0]?.panNumber) && (
-                      <div className="rounded-xl bg-[#FDF8EC]/70 border border-[#B8923A]/35 p-4 space-y-2.5 text-xs">
-                        <p className="font-bold text-[#0F1F3D]">
-                          {isMr
-                            ? 'माझी अधिकृत बँक व पीएफ/ईएसआयसी नोंद (Official Bank & Statutory Record)'
-                            : 'Official Bank & Statutory Record'}
-                        </p>
-                        <div className="grid grid-cols-2 sm:grid-cols-3 gap-2.5">
-                          {[
-                            [
-                              isMr ? 'बँक (Bank)' : 'Bank Name',
-                              employeeProfile?.bankName || salarySlips[0]?.bankName,
-                            ],
-                            [
-                              isMr ? 'बँक खाते क्र.' : 'Bank A/c',
-                              employeeProfile?.bankAccountMasked ||
-                                salarySlips[0]?.bankAccountMasked,
-                            ],
-                            [
-                              'IFSC Code',
-                              employeeProfile?.bankIfsc || salarySlips[0]?.bankIfsc,
-                            ],
-                            [
-                              'UAN No',
-                              employeeProfile?.uanNumber || salarySlips[0]?.uanNumber,
-                            ],
-                            [
-                              'PF No',
-                              employeeProfile?.pfNumber || salarySlips[0]?.pfNumber,
-                            ],
-                            [
-                              'ESIC No',
-                              employeeProfile?.esicNumber || salarySlips[0]?.esicNumber,
-                            ],
-                            [
-                              'PAN',
-                              employeeProfile?.panNumber || salarySlips[0]?.panNumber,
-                            ],
-                          ]
-                            .filter(([, val]) => Boolean(val))
-                            .map(([label, val]) => (
-                              <div key={String(label)} className="min-w-0">
-                                <span className="text-[11px] text-slate-500">{label}</span>
-                                <p className="font-mono font-semibold text-[#0F1F3D] truncate mt-0.5">
-                                  {val}
-                                </p>
-                              </div>
-                            ))}
+                    <form onSubmit={handleProfileSave} className="space-y-4">
+                      {profileMessage && (
+                        <div
+                          role="alert"
+                          className={`p-3 rounded-xl border text-xs leading-relaxed ${
+                            profileMessage.type === 'ok'
+                              ? 'bg-emerald-50 border-emerald-200 text-emerald-800'
+                              : 'bg-red-50 border-red-200 text-red-800'
+                          }`}
+                        >
+                          {profileMessage.text}
                         </div>
+                      )}
+
+                      <div>
+                        <label
+                          htmlFor="emp-profile-phone"
+                          className="block text-xs font-semibold text-slate-700 mb-1.5"
+                        >
+                          {t.phone}
+                        </label>
+                        <input
+                          id="emp-profile-phone"
+                          type="tel"
+                          maxLength={24}
+                          value={phone}
+                          onChange={(e) => setPhone(e.target.value)}
+                          placeholder="e.g. 9876543210"
+                          className="w-full h-11 px-3.5 rounded-xl border border-slate-300 bg-white text-sm text-slate-900 font-mono tabular-nums focus:outline-none focus:ring-2 focus:ring-[#0F1F3D]/20 focus:border-[#0F1F3D]"
+                        />
                       </div>
-                    )}
 
-                    <div>
-                      <label className="block text-xs font-semibold text-slate-700 mb-1.5">
-                        {t.phone}
-                      </label>
-                      <input
-                        type="tel"
-                        value={phone}
-                        onChange={(e) => setPhone(e.target.value)}
-                        className="w-full h-11 px-3.5 rounded-xl border border-slate-300 text-sm focus:outline-none focus:ring-2 focus:ring-[#0F1F3D]/20 focus:border-[#0F1F3D]"
-                      />
-                    </div>
+                      <div>
+                        <label
+                          htmlFor="emp-profile-address"
+                          className="block text-xs font-semibold text-slate-700 mb-1.5"
+                        >
+                          {t.address}
+                        </label>
+                        <input
+                          id="emp-profile-address"
+                          type="text"
+                          maxLength={240}
+                          value={address}
+                          onChange={(e) => setAddress(e.target.value)}
+                          placeholder={isMr ? 'तुमचा पत्ता' : 'Your residential address'}
+                          className="w-full h-11 px-3.5 rounded-xl border border-slate-300 bg-white text-sm text-slate-900 focus:outline-none focus:ring-2 focus:ring-[#0F1F3D]/20 focus:border-[#0F1F3D]"
+                        />
+                      </div>
 
-                    <div>
-                      <label className="block text-xs font-semibold text-slate-700 mb-1.5">
-                        {t.address}
-                      </label>
-                      <input
-                        type="text"
-                        value={address}
-                        onChange={(e) => setAddress(e.target.value)}
-                        className="w-full h-11 px-3.5 rounded-xl border border-slate-300 text-sm focus:outline-none focus:ring-2 focus:ring-[#0F1F3D]/20 focus:border-[#0F1F3D]"
-                      />
-                    </div>
+                      <div>
+                        <label
+                          htmlFor="emp-profile-emergency"
+                          className="block text-xs font-semibold text-slate-700 mb-1.5"
+                        >
+                          {t.emergencyContact}
+                        </label>
+                        <input
+                          id="emp-profile-emergency"
+                          type="text"
+                          maxLength={120}
+                          value={emergencyContact}
+                          onChange={(e) => setEmergencyContact(e.target.value)}
+                          placeholder={isMr ? 'नाव व मोबाईल नंबर' : 'Name and contact number'}
+                          className="w-full h-11 px-3.5 rounded-xl border border-slate-300 bg-white text-sm text-slate-900 focus:outline-none focus:ring-2 focus:ring-[#0F1F3D]/20 focus:border-[#0F1F3D]"
+                        />
+                      </div>
 
-                    <div>
-                      <label className="block text-xs font-semibold text-slate-700 mb-1.5">
-                        {t.emergencyContact}
-                      </label>
-                      <input
-                        type="text"
-                        value={emergencyContact}
-                        onChange={(e) => setEmergencyContact(e.target.value)}
-                        className="w-full h-11 px-3.5 rounded-xl border border-slate-300 text-sm focus:outline-none focus:ring-2 focus:ring-[#0F1F3D]/20 focus:border-[#0F1F3D]"
-                      />
-                    </div>
-
-                    <button
-                      type="submit"
-                      disabled={profileSaving}
-                      className="w-full h-12 rounded-xl bg-[#0F1F3D] hover:bg-[#162B50] active:scale-[0.99] text-white text-sm font-semibold disabled:opacity-60 cursor-pointer transition-all"
-                    >
-                      {profileSaving ? t.saving : t.saveProfile}
-                    </button>
-                  </form>
+                      <button
+                        type="submit"
+                        disabled={profileSaving}
+                        className="w-full h-11 rounded-xl bg-[#0F1F3D] hover:bg-[#162B50] text-white text-sm font-semibold disabled:opacity-60 cursor-pointer transition-colors"
+                      >
+                        {profileSaving ? t.saving : t.saveProfile}
+                      </button>
+                    </form>
+                  </div>
                 ) : (
                   <div className="grid grid-cols-1 lg:grid-cols-12 gap-4 sm:gap-6 items-start">
                     <form
@@ -3188,6 +3190,23 @@ export function EmployeePortal() {
             )}
 
             {/* =============================================================== */}
+            {/* ISOLATED CUSTOMER DEMANDS TAB (CRM / PURCHASE / BRANCH MANAGER) */}
+            {/* =============================================================== */}
+            {activeTab === 'customer-demands' && demandRoleContext && (
+              <PageTransition key="tab-customer-demands">
+                <Suspense fallback={<WorkspaceSkeleton />}>
+                  <CustomerDemandsWorkspace
+                    roleContext={demandRoleContext}
+                    branches={[]}
+                    onNotifyToast={(msg, tone) =>
+                      pushToast(msg, { tone: tone || 'info', durationMs: 3600 })
+                    }
+                  />
+                </Suspense>
+              </PageTransition>
+            )}
+
+            {/* =============================================================== */}
             {/* SETTINGS TAB                                                    */}
             {/* =============================================================== */}
             {activeTab === 'settings' && (
@@ -3218,12 +3237,16 @@ export function EmployeePortal() {
         {(activeTab === 'profile' || activeTab === 'settings') && <CompanyFooter compact />}
       </main>
 
-      {/* Native-Style Fixed 5-Tab Bottom Navigation Bar (Home / Incentives / Reports / Profile / Settings) */}
+      {/* Native-Style Fixed Bottom Navigation Bar */}
       <nav
         aria-label="Employee Navigation"
         className="lg:hidden fixed bottom-0 left-0 right-0 z-40 bg-white/95 backdrop-blur-md border-t border-slate-200/90 pb-[env(safe-area-inset-bottom)]"
       >
-        <div className="grid grid-cols-5 h-[60px]">
+        <div
+          className={`grid h-[60px] ${
+            mobileNavTabs.length === 6 ? 'grid-cols-6' : 'grid-cols-5'
+          }`}
+        >
           {mobileNavTabs.map(([tab, label, Icon, hasBadge]) => {
             const active = activeTab === tab;
             return (

@@ -2503,9 +2503,8 @@ export async function updateOwnEmployeeProfile(
     newPasswordForReauth?: string;
   },
 ): Promise<void> {
-  const nowIso = new Date().toISOString();
   const payload: Record<string, string | boolean> = {
-    updatedAt: nowIso,
+    updatedAt: new Date().toISOString().slice(0, 40),
   };
   if (typeof updates.phone === 'string') {
     payload.phone = updates.phone.trim().slice(0, 24);

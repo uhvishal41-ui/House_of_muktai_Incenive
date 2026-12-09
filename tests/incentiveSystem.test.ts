@@ -8051,6 +8051,293 @@ test('99. Admin can view, filter, browse in gallery, and download employee-uploa
   assert.ok(searchSrc.includes('emp.photoDataUrl'), 'AdminGlobalSearch displays employee profile photo thumbnails');
 });
 
+// =========================================================================
+// TEST 100: Isolated Customer Demands & Purchase Ticketing System
+// =========================================================================
+test('100. Customer Demands module enforces RBAC, 48h SLA escalation, Smart Demand Grouping, Marathi WhatsApp links, workflow guards, and isolated firestore.rules', async () => {
+  const {
+    normalizeTenDigitMobile,
+    generateNextTicketNumber,
+    computeDemandSla,
+    buildSmartDemandGroups,
+    buildMarathiWhatsAppUrl,
+    computeDemandKpis,
+    getDemandPermissions,
+    validateWorkflowTransition,
+    DEMAND_SECTIONS,
+    HOUSE_OF_MUKTAI_BRANCH_OPTIONS,
+  } = await import('../src/lib/customerDemandsEngine.ts');
+
+  // 1. Sections (7) & Branches (12) + 10-digit Indian mobile validation + Auto REQ-XXXX numbering
+  assert.equal(DEMAND_SECTIONS.length, 7);
+  assert.equal(HOUSE_OF_MUKTAI_BRANCH_OPTIONS.length, 12);
+  assert.equal(normalizeTenDigitMobile('9876543210'), '9876543210');
+  assert.equal(normalizeTenDigitMobile('+91 98765-43210'), '9876543210');
+  assert.equal(normalizeTenDigitMobile('09876543210'), '9876543210');
+  assert.equal(normalizeTenDigitMobile('12345'), null);
+  assert.equal(generateNextTicketNumber([]), 'REQ-1001');
+  assert.equal(
+    generateNextTicketNumber([{ ticketNumber: 'REQ-1001' }, { ticketNumber: 'REQ-1014' }]),
+    'REQ-1015',
+  );
+
+  // 2. Role Permissions Matrix (Admin, CRM, Purchase_Manager, Branch_Manager)
+  const adminPerms = getDemandPermissions({ role: 'Admin' });
+  const crmPerms = getDemandPermissions({ role: 'CRM' });
+  const pmPerms = getDemandPermissions({
+    role: 'Purchase_Manager',
+    assignedSection: 'Ladieswear',
+  });
+  const bmPerms = getDemandPermissions({
+    role: 'Branch_Manager',
+    assignedBranchId: 'BARAMATI_MIDC',
+  });
+
+  assert.equal(adminPerms.canCreateTicket, true);
+  assert.equal(adminPerms.canManageRoles, true);
+  assert.equal(crmPerms.canCreateTicket, true);
+  assert.equal(crmPerms.canSendWhatsApp, true);
+  assert.equal(crmPerms.canCloseOrCancel, true);
+  assert.equal(crmPerms.canUpdatePurchaseWorkflow, false);
+  assert.equal(pmPerms.canCreateTicket, false);
+  assert.equal(pmPerms.canUpdatePurchaseWorkflow, true);
+  assert.equal(pmPerms.canUploadApprovalPhotos, true);
+  assert.equal(bmPerms.canConfirmBranchArrival, true);
+  assert.equal(bmPerms.canUpdatePurchaseWorkflow, false);
+
+  // 3. 48-Hour SLA Escalation + Smart Demand Grouping + KPIs + Marathi WhatsApp
+  const nowMs = Date.parse('2026-12-10T12:00:00Z');
+  const baseTicket = {
+    monthKey: '2026-12',
+    customerMobile: '9822011223',
+    section: 'Ladieswear' as const,
+    expectedDeliveryDate: '2026-12-15',
+    activityLog: [
+      {
+        updatedBy: 'CRM Desk',
+        updatedByUid: 'crm-1',
+        role: 'CRM' as const,
+        stage: 'Pending Review',
+        remark: 'Ticket created',
+        timestamp: '2026-12-08T00:00:00Z',
+      },
+    ],
+    createdByUid: 'crm-1',
+    createdByName: 'CRM Desk',
+    createdByRole: 'CRM' as const,
+    createdAt: '2026-12-08T00:00:00Z',
+    updatedAt: '2026-12-08T00:00:00Z',
+  };
+
+  const delayedTicket = {
+    ...baseTicket,
+    docId: 'req_1',
+    ticketNumber: 'REQ-1001',
+    customerName: 'Sunita Patil',
+    branchId: 'BARAMATI_MIDC',
+    branchName: 'BARAMATI MIDC',
+    productTitle: 'Paithani Silk Saree Maroon',
+    productDescription: 'Pure Yeola Paithani silk saree maroon border wedding',
+    status: 'Pending Review' as const,
+    subStage: '' as const,
+    lastActivityAt: '2026-12-08T00:00:00Z', // 60h old -> SLA Delayed
+  };
+
+  const freshSimilarTicket = {
+    ...baseTicket,
+    docId: 'req_2',
+    ticketNumber: 'REQ-1002',
+    customerName: 'Meena Kulkarni',
+    branchId: 'INDAPUR',
+    branchName: 'INDAPUR',
+    productTitle: 'Paithani Silk Saree Zari',
+    productDescription: 'Yeola Paithani silk saree bridal gold zari',
+    status: 'Under Process' as const,
+    subStage: 'Photo Shared for Customer Approval' as const,
+    approvalPhotos: ['data:image/jpeg;base64,/9j/4AAQSkZJRg=='],
+    lastActivityAt: '2026-12-10T06:00:00Z', // 6h old -> On Track
+  };
+
+  const readyTicket = {
+    ...baseTicket,
+    docId: 'req_3',
+    ticketNumber: 'REQ-1003',
+    customerName: 'Priya Deshmukh',
+    branchId: 'BEED',
+    branchName: 'BEED',
+    productTitle: 'Banarasi Georgette Lehenga',
+    productDescription: 'Rani pink bridal lehenga',
+    status: 'Ready at Branch' as const,
+    subStage: '' as const,
+    lastActivityAt: '2026-12-10T09:00:00Z',
+  };
+
+  const closedTicket = {
+    ...baseTicket,
+    docId: 'req_4',
+    ticketNumber: 'REQ-1004',
+    customerName: 'Asha Jadhav',
+    branchId: 'SUPA',
+    branchName: 'SUPA',
+    productTitle: 'Paithani Silk Saree Green',
+    productDescription: 'Closed ticket must not be grouped',
+    status: 'Closed / Purchased' as const,
+    subStage: '' as const,
+    lastActivityAt: '2026-12-05T00:00:00Z',
+    closedAt: '2026-12-09T10:00:00Z',
+  };
+
+  const slaDelayed = computeDemandSla(delayedTicket, nowMs);
+  assert.equal(slaDelayed.isDelayed, true);
+  assert.equal(slaDelayed.elapsedHours, 60);
+  assert.equal(computeDemandSla(freshSimilarTicket, nowMs).isDelayed, false);
+  assert.equal(computeDemandSla(closedTicket, nowMs).isDelayed, false);
+
+  const groups = buildSmartDemandGroups([delayedTicket, freshSimilarTicket, readyTicket, closedTicket]);
+  assert.equal(groups.length, 1, 'Similar open Paithani Silk Saree tickets across Baramati & Indapur must club into 1 bulk group');
+  assert.equal(groups[0].totalCount, 2);
+  assert.deepEqual(groups[0].branchNames.sort(), ['BARAMATI MIDC', 'INDAPUR']);
+
+  const kpis = computeDemandKpis([delayedTicket, freshSimilarTicket, readyTicket, closedTicket], '2026-12', nowMs);
+  assert.equal(kpis.totalOpen, 3);
+  assert.equal(kpis.underProcess, 1);
+  assert.equal(kpis.readyAtBranch, 1);
+  assert.equal(kpis.slaDelayed, 1);
+  assert.equal(kpis.closedThisMonth, 1);
+
+  // Marathi WhatsApp link generation
+  assert.equal(buildMarathiWhatsAppUrl({ ...delayedTicket, customerMobile: '123' }), null);
+  const waPhoto = buildMarathiWhatsAppUrl(freshSimilarTicket);
+  const waReady = buildMarathiWhatsAppUrl(readyTicket);
+  assert.ok(waPhoto && waPhoto.startsWith('https://wa.me/919822011223?text='));
+  assert.ok(decodeURIComponent(waPhoto).includes('Meena Kulkarni'));
+  assert.ok(decodeURIComponent(waPhoto).includes('फोटो'));
+  assert.ok(waReady && waReady.startsWith('https://wa.me/919822011223?text='));
+  assert.ok(decodeURIComponent(waReady).includes('Priya Deshmukh'));
+  assert.ok(decodeURIComponent(waReady).includes('BEED'));
+
+  // 4. Workflow Transition Guards (Mandatory remark, vendor ETA, courier note, approval photos)
+  assert.ok(
+    validateWorkflowTransition({
+      nextStatus: 'Under Process',
+      nextSubStage: 'Vendor Sourcing',
+      remark: '  ',
+    }),
+    'Empty remark must be rejected',
+  );
+  assert.ok(
+    validateWorkflowTransition({
+      nextStatus: 'Under Process',
+      nextSubStage: 'Order Placed with Vendor',
+      remark: 'Ordered from Yeola weaver',
+      vendorExpectedArrivalDate: '',
+    }),
+    'Order Placed with Vendor requires Expected Arrival Date',
+  );
+  assert.ok(
+    validateWorkflowTransition({
+      nextStatus: 'Under Process',
+      nextSubStage: 'Dispatched to Branch',
+      remark: 'Sent via transport',
+      dispatchCourierNote: '',
+    }),
+    'Dispatched to Branch requires Courier/Transport note',
+  );
+  assert.ok(
+    validateWorkflowTransition({
+      nextStatus: 'Under Process',
+      nextSubStage: 'Photo Shared for Customer Approval',
+      remark: 'Sharing 3 options with CRM',
+      approvalPhotos: [],
+    }),
+    'Photo Shared for Customer Approval requires at least 1 option photo',
+  );
+  assert.equal(
+    validateWorkflowTransition({
+      nextStatus: 'Ready at Branch',
+      nextSubStage: '',
+      remark: 'Stock checked and received at Baramati MIDC counter',
+    }),
+    null,
+    'Ready at Branch with remark is valid',
+  );
+
+  // 5. Isolated Firestore Security Rules & Sidebar Wiring Verification
+  const rulesText = fs.readFileSync(path.resolve(process.cwd(), 'firestore.rules'), 'utf-8');
+  assert.ok(rulesText.includes('match /customer_requirements/{requirementId}'), 'firestore.rules must define customer_requirements');
+  assert.ok(rulesText.includes('match /customer_demand_roles/{authUid}'), 'firestore.rules must define customer_demand_roles');
+  assert.ok(rulesText.includes('isValidCustomerRequirement(incoming())'), 'customer_requirements must validate schema');
+  assert.ok(rulesText.includes('isDemandPurchaseManager()'), 'customer_requirements must enforce Purchase Manager section RBAC');
+  assert.ok(rulesText.includes('isDemandBranchManagerFor('), 'customer_requirements must enforce Branch Manager branch RBAC');
+
+  const adminShellSrc = fs.readFileSync(
+    path.resolve(process.cwd(), 'src/components/admin/AdminShell.tsx'),
+    'utf-8',
+  );
+  assert.ok(adminShellSrc.includes("id: 'customer-demands'"), 'AdminShell sidebar must include Customer Demands navigation item');
+  assert.ok(adminShellSrc.includes('<CustomerDemandsWorkspace'), 'AdminShell must mount CustomerDemandsWorkspace');
+});
+
+// =========================================================================
+// TEST 101: Dedicated Customer Demands Login ID & Password Management + Isolated Portal
+// =========================================================================
+test('101. Dedicated Customer Demands accounts are managed directly via Login ID & Password and open ONLY CustomerDemandsPortal (zero Incentive/Salary access)', async () => {
+  const { normalizeDemandLoginId } = await import('../src/lib/customerDemandsEngine.ts');
+
+  // 1. Login ID normalization & validation
+  assert.equal(normalizeDemandLoginId('crm01'), 'CRM01');
+  assert.equal(normalizeDemandLoginId(' pm_ladies '), 'PM_LADIES');
+  assert.equal(normalizeDemandLoginId('BM-BEED__p3'), 'BM-BEED');
+  assert.equal(normalizeDemandLoginId('ab'), null);
+  assert.equal(normalizeDemandLoginId('   '), null);
+
+  // 2. AuthContext & App.tsx route dedicated Customer Demands accounts strictly to CustomerDemandsPortal
+  const authSrc = fs.readFileSync(
+    path.resolve(process.cwd(), 'src/context/AuthContext.tsx'),
+    'utf-8',
+  );
+  assert.ok(authSrc.includes('demandOnlyAccount'), 'AuthContext must expose demandOnlyAccount');
+  assert.ok(authSrc.includes('fetchOwnDemandRoleAssignment'), 'AuthContext must check customer_demand_roles on login');
+  assert.ok(authSrc.includes("doc(db, 'customer_demand_roles', user.uid)"), 'AuthContext must listen for real-time revocation on customer_demand_roles');
+
+  const appSrc = fs.readFileSync(path.resolve(process.cwd(), 'src/App.tsx'), 'utf-8');
+  const idxDemandPortal = appSrc.indexOf('<CustomerDemandsPortal />');
+  const idxEmployeePortal = appSrc.indexOf('<EmployeePortal />');
+  assert.ok(idxDemandPortal > 0, 'App.tsx must mount CustomerDemandsPortal');
+  assert.ok(
+    idxDemandPortal < idxEmployeePortal,
+    'App.tsx must short-circuit demandOnlyAccount to CustomerDemandsPortal BEFORE EmployeePortal',
+  );
+
+  // 3. CustomerDemandsPortal contains zero Incentive or Salary Slip components
+  const portalSrc = fs.readFileSync(
+    path.resolve(process.cwd(), 'src/components/demands/CustomerDemandsPortal.tsx'),
+    'utf-8',
+  );
+  assert.ok(portalSrc.includes('<CustomerDemandsWorkspace'), 'CustomerDemandsPortal renders CustomerDemandsWorkspace');
+  assert.ok(portalSrc.includes('Change Password'), 'CustomerDemandsPortal lets team members change their own password');
+  assert.equal(portalSrc.includes('SalarySlip'), false, 'CustomerDemandsPortal must never render Salary Slips');
+  assert.equal(portalSrc.includes('published_incentives'), false, 'CustomerDemandsPortal must never query published_incentives');
+
+  // 4. DemandRoleManagerModal removes manual Auth UID and manages Login ID, Password, Reset, and Suspend directly
+  const modalSrc = fs.readFileSync(
+    path.resolve(process.cwd(), 'src/components/demands/DemandRoleManagerModal.tsx'),
+    'utf-8',
+  );
+  assert.equal(modalSrc.includes('Firebase Auth UID (Manual)'), false, 'Manual Auth UID field must be removed');
+  assert.ok(modalSrc.includes('createDedicatedCustomerDemandAccount'), 'Modal must provision dedicated Login ID & Password');
+  assert.ok(modalSrc.includes('resetCustomerDemandAccountPassword'), 'Modal must support Admin password reset');
+  assert.ok(modalSrc.includes('toggleCustomerDemandRoleActive'), 'Modal must support Suspend/Activate');
+
+  // 5. firestore.rules validates authEmail & accountType on customer_demand_roles
+  const rulesText = fs.readFileSync(path.resolve(process.cwd(), 'firestore.rules'), 'utf-8');
+  assert.ok(rulesText.includes("'authEmail', 'accountType'"), 'firestore.rules must whitelist authEmail and accountType on customer_demand_roles');
+  assert.ok(rulesText.includes("data.accountType == 'DEDICATED_DEMANDS'"), 'firestore.rules must validate DEDICATED_DEMANDS accountType');
+});
+
+
+
+
 
 
 

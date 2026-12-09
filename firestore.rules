@@ -295,8 +295,8 @@ service cloud.firestore {
         && isNonEmptyString(data.updatedAt, 40);
     }
 
-    // Dedicated strict validator for Active Employee self-updates (first-login password flag + mandatory selfie photo + contact info)
-    // Validates every permitted mutable field while guaranteeing all Admin-managed fields remain 100% immutable.
+    // Dedicated strict validator for Active Employee self-updates (first-login password flag + mandatory selfie photo + basic contact info)
+    // Validates every permitted mutable field against firebase-blueprint.json bounds while guaranteeing all Admin-managed fields remain 100% immutable.
     function isValidEmployeeSelfUpdate(oldData, newData) {
       return oldData.authUid == request.auth.uid
         && oldData.status == 'ACTIVE'
@@ -310,7 +310,8 @@ service cloud.firestore {
         && newData.status == oldData.status
         && (!('createdAt' in oldData) || newData.createdAt == oldData.createdAt)
         && newData.diff(oldData).affectedKeys().hasOnly([
-          'phone', 'address', 'emergencyContact', 'mustChangePassword', 'photoDataUrl', 'updatedAt'
+          'phone', 'address', 'emergencyContact',
+          'mustChangePassword', 'photoDataUrl', 'updatedAt'
         ])
         && (!newData.diff(oldData).affectedKeys().hasAny(['phone']) || (newData.phone is string && newData.phone.size() <= 24))
         && (!newData.diff(oldData).affectedKeys().hasAny(['address']) || (newData.address is string && newData.address.size() <= 240))
@@ -1105,6 +1106,162 @@ service cloud.firestore {
         && isNonEmptyString(data.updatedAt, 40);
     }
 
+    // Customer Demands isolated role & schema validation helpers
+    function isValidDemandSection(val) {
+      return val == 'Menswear'
+        || val == 'Ladieswear'
+        || val == 'Kidswear'
+        || val == 'Hosiery'
+        || val == 'Handloom'
+        || val == 'Footwear'
+        || val == 'Jewellery';
+    }
+
+    function isValidDemandStatus(val) {
+      return val == 'Pending Review'
+        || val == 'Under Process'
+        || val == 'Ready at Branch'
+        || val == 'Closed / Purchased'
+        || val == 'Cancelled';
+    }
+
+    function isValidDemandSubStage(val) {
+      return val == ''
+        || val == 'Vendor Sourcing'
+        || val == 'Photo Shared for Customer Approval'
+        || val == 'Order Placed with Vendor'
+        || val == 'Stock Received at HO'
+        || val == 'Dispatched to Branch';
+    }
+
+    function hasActiveDemandRoleDoc() {
+      return isSignedIn()
+        && exists(/databases/$(database)/documents/customer_demand_roles/$(request.auth.uid))
+        && get(/databases/$(database)/documents/customer_demand_roles/$(request.auth.uid)).data.active == true;
+    }
+
+    function demandRoleDoc() {
+      return get(/databases/$(database)/documents/customer_demand_roles/$(request.auth.uid)).data;
+    }
+
+    function isDemandCrm() {
+      return hasActiveDemandRoleDoc() && demandRoleDoc().role == 'CRM';
+    }
+
+    function isDemandPurchaseManager() {
+      return hasActiveDemandRoleDoc()
+        && demandRoleDoc().role == 'Purchase_Manager'
+        && 'assignedSection' in demandRoleDoc()
+        && isValidDemandSection(demandRoleDoc().assignedSection);
+    }
+
+    function isDemandAssignedBranchManager() {
+      return hasActiveDemandRoleDoc()
+        && demandRoleDoc().role == 'Branch_Manager'
+        && 'assignedBranchId' in demandRoleDoc()
+        && isValidId(demandRoleDoc().assignedBranchId);
+    }
+
+    function isDemandBranchManagerFor(branchId) {
+      return (isDemandAssignedBranchManager() && demandRoleDoc().assignedBranchId == branchId)
+        || (isActiveBranchManager() && activeBranchManagerBranchId() == branchId);
+    }
+
+    function isValidCustomerDemandRole(data) {
+      return data.keys().hasAll([
+          'authUid', 'displayName', 'emailOrLoginId', 'role', 'active', 'updatedByEmail', 'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'authUid', 'displayName', 'emailOrLoginId', 'authEmail', 'accountType', 'role',
+          'assignedSection', 'assignedBranchId', 'assignedBranchName',
+          'active', 'updatedByEmail', 'updatedAt'
+        ])
+        && isValidId(data.authUid)
+        && isNonEmptyString(data.displayName, 120)
+        && isNonEmptyString(data.emailOrLoginId, 180)
+        && isOptionalString(data, 'authEmail', 180)
+        && (!('accountType' in data) || data.accountType == '' || data.accountType == 'DEDICATED_DEMANDS' || data.accountType == 'LINKED_STAFF')
+        && (data.role == 'CRM' || data.role == 'Purchase_Manager' || data.role == 'Branch_Manager')
+        && (!('assignedSection' in data) || data.assignedSection == '' || isValidDemandSection(data.assignedSection))
+        && isOptionalString(data, 'assignedBranchId', 64)
+        && isOptionalString(data, 'assignedBranchName', 120)
+        && (data.role != 'Purchase_Manager' || ('assignedSection' in data && isValidDemandSection(data.assignedSection)))
+        && (data.role != 'Branch_Manager' || ('assignedBranchId' in data && isValidId(data.assignedBranchId)))
+        && data.active is bool
+        && isNonEmptyString(data.updatedByEmail, 180)
+        && isNonEmptyString(data.updatedAt, 40);
+    }
+
+    function isValidCustomerRequirement(data) {
+      return data.keys().hasAll([
+          'docId', 'ticketNumber', 'monthKey', 'customerName', 'customerMobile',
+          'branchId', 'branchName', 'section', 'productTitle', 'productDescription',
+          'expectedDeliveryDate', 'status', 'subStage', 'activityLog',
+          'createdByUid', 'createdByName', 'createdByRole', 'createdAt', 'lastActivityAt', 'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'docId', 'ticketNumber', 'monthKey', 'customerName', 'customerMobile',
+          'branchId', 'branchName', 'section', 'productTitle', 'productDescription',
+          'expectedDeliveryDate', 'referenceImageDataUrl',
+          'status', 'subStage', 'vendorExpectedArrivalDate', 'dispatchCourierNote',
+          'branchAlertUnread', 'approvalPhotos', 'activityLog',
+          'createdByUid', 'createdByName', 'createdByRole',
+          'createdAt', 'lastActivityAt', 'updatedAt', 'closedAt'
+        ])
+        && isValidId(data.docId)
+        && data.ticketNumber is string && data.ticketNumber.size() >= 8 && data.ticketNumber.size() <= 24 && data.ticketNumber.matches('^REQ-[0-9]{4,8}$')
+        && isValidMonthKey(data.monthKey)
+        && isNonEmptyString(data.customerName, 120)
+        && data.customerMobile is string && data.customerMobile.size() == 10 && data.customerMobile.matches('^[0-9]{10}$')
+        && isValidId(data.branchId)
+        && isNonEmptyString(data.branchName, 120)
+        && isValidDemandSection(data.section)
+        && isNonEmptyString(data.productTitle, 140)
+        && isNonEmptyString(data.productDescription, 800)
+        && isValidIsoDate(data.expectedDeliveryDate)
+        && (
+          !('referenceImageDataUrl' in data)
+          || data.referenceImageDataUrl == ''
+          || (
+            data.referenceImageDataUrl is string
+            && data.referenceImageDataUrl.size() <= 95000
+            && data.referenceImageDataUrl.matches('^data:image/(jpeg|jpg|png|webp);base64,[A-Za-z0-9+/=]+$')
+          )
+        )
+        && isValidDemandStatus(data.status)
+        && isValidDemandSubStage(data.subStage)
+        && (!('vendorExpectedArrivalDate' in data) || data.vendorExpectedArrivalDate == '' || isValidIsoDate(data.vendorExpectedArrivalDate))
+        && isOptionalString(data, 'dispatchCourierNote', 240)
+        && isOptionalBool(data, 'branchAlertUnread')
+        && (
+          !('approvalPhotos' in data)
+          || (
+            data.approvalPhotos is list
+            && data.approvalPhotos.size() <= 3
+            && (
+              data.approvalPhotos.size() == 0
+              || (
+                data.approvalPhotos[0] is string
+                && data.approvalPhotos[0].size() <= 95000
+                && data.approvalPhotos[0].matches('^data:image/(jpeg|jpg|png|webp);base64,[A-Za-z0-9+/=]+$')
+              )
+            )
+          )
+        )
+        && data.activityLog is list
+        && data.activityLog.size() >= 1
+        && data.activityLog.size() <= 60
+        && data.activityLog[0] is map
+        && data.activityLog[0].keys().hasAll(['updatedBy', 'updatedByUid', 'role', 'stage', 'remark', 'timestamp'])
+        && isValidId(data.createdByUid)
+        && isNonEmptyString(data.createdByName, 120)
+        && (data.createdByRole == 'Admin' || data.createdByRole == 'CRM')
+        && isNonEmptyString(data.createdAt, 40)
+        && isNonEmptyString(data.lastActivityAt, 40)
+        && isNonEmptyString(data.updatedAt, 40)
+        && isOptionalString(data, 'closedAt', 40);
+    }
+
     // Pillar 7 helper: Enforce active_auth_uids matches employee.status atomically when authUid is set
     function isActiveRegistrySyncedAfter(empData) {
       return !('authUid' in empData)
@@ -1775,6 +1932,95 @@ service cloud.firestore {
           'remainingBalancePaise', 'lastDeductedMonthKey', 'status', 'remarks', 'updatedAt'
         ]);
       allow delete: if isValidId(loanId) && isSuperAdmin();
+    }
+
+    // 22. Isolated Customer Demands Role Assignments (Admin manages; signed-in user may get own assignment doc only)
+    match /customer_demand_roles/{authUid} {
+      allow get: if isValidId(authUid) && (
+        isSuperAdmin()
+        || (isSignedIn() && request.auth.uid == authUid)
+      );
+      allow list: if isSuperAdmin();
+      allow create: if isValidId(authUid)
+        && isSuperAdmin()
+        && isValidCustomerDemandRole(incoming())
+        && incoming().authUid == authUid;
+      allow update: if isValidId(authUid)
+        && isSuperAdmin()
+        && isValidCustomerDemandRole(incoming())
+        && incoming().authUid == existing().authUid;
+      allow delete: if isValidId(authUid) && isSuperAdmin();
+    }
+
+    // 23. Standalone Customer Requirements & Purchase Ticketing System (Strict Role & Scope Isolation + Terminal State Lock)
+    match /customer_requirements/{requirementId} {
+      allow get: if isValidId(requirementId) && (
+        isSuperAdmin()
+        || isDemandCrm()
+        || (isDemandPurchaseManager() && existing().section == demandRoleDoc().assignedSection)
+        || isDemandBranchManagerFor(existing().branchId)
+      );
+      allow list: if isSuperAdmin()
+        || isDemandCrm()
+        || (isDemandPurchaseManager() && resource.data.section == demandRoleDoc().assignedSection)
+        || isDemandBranchManagerFor(resource.data.branchId);
+      allow create: if isValidId(requirementId)
+        && isSignedIn()
+        && isValidCustomerRequirement(incoming())
+        && incoming().docId == requirementId
+        && incoming().createdByUid == request.auth.uid
+        && incoming().status == 'Pending Review'
+        && (
+          (isSuperAdmin() && incoming().createdByRole == 'Admin')
+          || (isDemandCrm() && incoming().createdByRole == 'CRM')
+        );
+      allow update: if isValidId(requirementId)
+        && isSignedIn()
+        && isValidCustomerRequirement(incoming())
+        && incoming().docId == existing().docId
+        && incoming().ticketNumber == existing().ticketNumber
+        && incoming().monthKey == existing().monthKey
+        && incoming().createdByUid == existing().createdByUid
+        && incoming().createdByRole == existing().createdByRole
+        && incoming().createdAt == existing().createdAt
+        && (
+          // Tier 1: Admin full operational override
+          isSuperAdmin()
+          // Tier 2: CRM Head Office (upload customer approval photos, close/purchase, or cancel non-terminal tickets)
+          || (
+            isDemandCrm()
+            && existing().status != 'Closed / Purchased'
+            && existing().status != 'Cancelled'
+            && incoming().diff(existing()).affectedKeys().hasOnly([
+              'status', 'subStage', 'approvalPhotos', 'branchAlertUnread',
+              'activityLog', 'lastActivityAt', 'updatedAt', 'closedAt'
+            ])
+          )
+          // Tier 3: Purchase Manager (strictly own assigned section; Pending Review / Under Process workflow)
+          || (
+            isDemandPurchaseManager()
+            && existing().section == demandRoleDoc().assignedSection
+            && existing().status != 'Closed / Purchased'
+            && existing().status != 'Cancelled'
+            && (incoming().status == 'Pending Review' || incoming().status == 'Under Process')
+            && incoming().diff(existing()).affectedKeys().hasOnly([
+              'status', 'subStage', 'vendorExpectedArrivalDate', 'dispatchCourierNote',
+              'branchAlertUnread', 'approvalPhotos', 'activityLog', 'lastActivityAt', 'updatedAt'
+            ])
+          )
+          // Tier 4: Branch Manager (strictly own branch; confirm arrival -> Ready at Branch)
+          || (
+            isDemandBranchManagerFor(existing().branchId)
+            && existing().status != 'Closed / Purchased'
+            && existing().status != 'Cancelled'
+            && incoming().status == 'Ready at Branch'
+            && incoming().diff(existing()).affectedKeys().hasOnly([
+              'status', 'subStage', 'branchAlertUnread',
+              'activityLog', 'lastActivityAt', 'updatedAt'
+            ])
+          )
+        );
+      allow delete: if isValidId(requirementId) && isSuperAdmin();
     }
   }
 }

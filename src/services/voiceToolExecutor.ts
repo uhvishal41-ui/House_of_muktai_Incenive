@@ -639,6 +639,7 @@ export async function executeVoiceToolCall(
 
       const validTabs: AdminNavTab[] = [
         'overview',
+        'customer-demands',
         'import',
         'employees',
         'branches',
@@ -661,6 +662,7 @@ export async function executeVoiceToolCall(
       }
       const tabLabelsMr: Record<AdminNavTab, string> = {
         overview: 'ओव्हरव्ह्यू डॅशबोर्ड',
+        'customer-demands': 'ग्राहक मागणी विभाग',
         import: 'एक्सेल इम्पोर्ट विभाग',
         employees: 'एम्प्लॉई मास्टर',
         branches: 'शाखा मास्टर',

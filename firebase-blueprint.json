@@ -917,6 +917,100 @@
         "createdAt",
         "updatedAt"
       ]
+    },
+    "CustomerDemandRole": {
+      "title": "CustomerDemandRole",
+      "description": "Isolated Customer Demands role assignment mapping authUid to CRM, Purchase_Manager (section-scoped), or Branch_Manager (branch-scoped)",
+      "type": "object",
+      "properties": {
+        "authUid": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "displayName": { "type": "string", "maxLength": 120 },
+        "emailOrLoginId": { "type": "string", "maxLength": 180 },
+        "authEmail": { "type": "string", "maxLength": 180 },
+        "accountType": { "type": "string", "enum": ["", "DEDICATED_DEMANDS", "LINKED_STAFF"] },
+        "role": { "type": "string", "enum": ["CRM", "Purchase_Manager", "Branch_Manager"] },
+        "assignedSection": {
+          "type": "string",
+          "enum": ["", "Menswear", "Ladieswear", "Kidswear", "Hosiery", "Handloom", "Footwear", "Jewellery"]
+        },
+        "assignedBranchId": { "type": "string", "maxLength": 64 },
+        "assignedBranchName": { "type": "string", "maxLength": 120 },
+        "active": { "type": "boolean" },
+        "updatedByEmail": { "type": "string", "maxLength": 180 },
+        "updatedAt": { "type": "string", "format": "date-time", "maxLength": 40 }
+      },
+      "required": ["authUid", "displayName", "emailOrLoginId", "role", "active", "updatedByEmail", "updatedAt"]
+    },
+    "CustomerRequirement": {
+      "title": "CustomerRequirement",
+      "description": "Standalone Customer Demand & Purchase Ticketing record for House of Muktai 12 branches and 7 textile sections",
+      "type": "object",
+      "properties": {
+        "docId": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "ticketNumber": { "type": "string", "maxLength": 24, "pattern": "^REQ-[0-9]{4,8}$" },
+        "monthKey": { "type": "string", "maxLength": 7, "pattern": "^[0-9]{4}-[0-9]{2}$" },
+        "customerName": { "type": "string", "maxLength": 120 },
+        "customerMobile": { "type": "string", "maxLength": 10, "pattern": "^[0-9]{10}$" },
+        "branchId": { "type": "string", "maxLength": 64, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "branchName": { "type": "string", "maxLength": 120 },
+        "section": {
+          "type": "string",
+          "enum": ["Menswear", "Ladieswear", "Kidswear", "Hosiery", "Handloom", "Footwear", "Jewellery"]
+        },
+        "productTitle": { "type": "string", "maxLength": 140 },
+        "productDescription": { "type": "string", "maxLength": 800 },
+        "expectedDeliveryDate": { "type": "string", "maxLength": 20 },
+        "referenceImageDataUrl": { "type": "string", "maxLength": 95000 },
+        "status": {
+          "type": "string",
+          "enum": ["Pending Review", "Under Process", "Ready at Branch", "Closed / Purchased", "Cancelled"]
+        },
+        "subStage": {
+          "type": "string",
+          "enum": [
+            "",
+            "Vendor Sourcing",
+            "Photo Shared for Customer Approval",
+            "Order Placed with Vendor",
+            "Stock Received at HO",
+            "Dispatched to Branch"
+          ]
+        },
+        "vendorExpectedArrivalDate": { "type": "string", "maxLength": 20 },
+        "dispatchCourierNote": { "type": "string", "maxLength": 240 },
+        "branchAlertUnread": { "type": "boolean" },
+        "approvalPhotos": { "type": "array", "description": "Up to 3 compressed vendor/customer approval photos" },
+        "activityLog": { "type": "array", "description": "Chronological status/sub-stage audit trail (1 to 60 entries)" },
+        "createdByUid": { "type": "string", "maxLength": 128 },
+        "createdByName": { "type": "string", "maxLength": 120 },
+        "createdByRole": { "type": "string", "enum": ["Admin", "CRM"] },
+        "createdAt": { "type": "string", "format": "date-time", "maxLength": 40 },
+        "lastActivityAt": { "type": "string", "format": "date-time", "maxLength": 40 },
+        "updatedAt": { "type": "string", "format": "date-time", "maxLength": 40 },
+        "closedAt": { "type": "string", "format": "date-time", "maxLength": 40 }
+      },
+      "required": [
+        "docId",
+        "ticketNumber",
+        "monthKey",
+        "customerName",
+        "customerMobile",
+        "branchId",
+        "branchName",
+        "section",
+        "productTitle",
+        "productDescription",
+        "expectedDeliveryDate",
+        "status",
+        "subStage",
+        "activityLog",
+        "createdByUid",
+        "createdByName",
+        "createdByRole",
+        "createdAt",
+        "lastActivityAt",
+        "updatedAt"
+      ]
     }
   },
   "firestore": {
@@ -1007,6 +1101,14 @@
     "/employee_loans/{loanId}": {
       "schema": { "$ref": "#/entities/EmployeeLoan" },
       "description": "Employee salary advance and loan EMI recovery tracker synced with payroll salary slips"
+    },
+    "/customer_demand_roles/{authUid}": {
+      "schema": { "$ref": "#/entities/CustomerDemandRole" },
+      "description": "Isolated role assignments for Customer Demands ticketing (CRM, section-scoped Purchase_Manager, branch-scoped Branch_Manager)"
+    },
+    "/customer_requirements/{requirementId}": {
+      "schema": { "$ref": "#/entities/CustomerRequirement" },
+      "description": "Standalone Customer Requirement & Purchase Ticketing System with month/section/branch-scoped low-read queries"
     }
   }
 }

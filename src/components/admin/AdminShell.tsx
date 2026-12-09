@@ -5,6 +5,7 @@ import {
   Building2,
   Calendar,
   Check,
+  ClipboardList,
   Crown,
   ExternalLink,
   FileSpreadsheet,
@@ -132,6 +133,11 @@ const SalarySlipsManager = lazy(() =>
 const ProExecutiveSuite = lazy(() =>
   import('./ProExecutiveSuite').then((m) => ({ default: m.ProExecutiveSuite })),
 );
+const CustomerDemandsWorkspace = lazy(() =>
+  import('../demands/CustomerDemandsWorkspace').then((m) => ({
+    default: m.CustomerDemandsWorkspace,
+  })),
+);
 
 type NavGroupKey = 'Overview' | 'Operations' | 'Payroll & Finance' | 'Insights & Governance';
 
@@ -142,6 +148,7 @@ const NAV_ITEMS: Array<{
   icon: React.ComponentType<{ className?: string }>;
 }> = [
   { id: 'overview', label: 'Dashboard', group: 'Overview', icon: LayoutDashboard },
+  { id: 'customer-demands', label: 'Customer Demands', group: 'Operations', icon: ClipboardList },
   { id: 'import', label: 'Excel Upload', group: 'Operations', icon: FileSpreadsheet },
   { id: 'employees', label: 'Employee Master', group: 'Operations', icon: Users },
   { id: 'branches', label: 'Branches', group: 'Operations', icon: Building2 },
@@ -1511,6 +1518,23 @@ export function AdminShell() {
                       visibilitySettings={visibilitySettings}
                       payrollLockSettings={payrollLockSettings}
                       onRefresh={() => refreshVoiceScope('all')}
+                    />
+                  </Suspense>
+                )}
+                {safeActiveTab === 'customer-demands' && (
+                  <Suspense fallback={<WorkspaceSkeleton />}>
+                    <CustomerDemandsWorkspace
+                      roleContext={{
+                        role: 'Admin',
+                        actorName: actorLabel,
+                        actorUid: user?.uid || 'admin',
+                        canSwitchPreview: true,
+                      }}
+                      branches={branches}
+                      employees={employees}
+                      onNotifyToast={(msg, tone) =>
+                        pushToast(msg, { tone: tone || 'info', durationMs: 3600 })
+                      }
                     />
                   </Suspense>
                 )}

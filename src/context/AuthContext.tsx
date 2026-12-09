@@ -28,6 +28,8 @@ import {
   fetchOwnEmployeeProfile,
   subscribeOwnEmployeeProfile,
 } from '../services/incentiveService';
+import { fetchOwnDemandRoleAssignment } from '../services/customerDemandsService';
+import type { CustomerDemandRoleAssignment } from '../types/customerDemands';
 import type { AdminAccountRecord, Employee } from '../types/incentive';
 import { canEmployeeLogin, type EmployeeLoginGateResult } from '../lib/incentiveEngine';
 
@@ -47,6 +49,10 @@ interface AuthContextValue {
   isDedicatedStaffApp: boolean;
   employeeProfile: Employee | null;
   employeeLoginGate: EmployeeLoginGateResult;
+  /** Non-null ONLY for dedicated Customer Demands logins (CRM / Purchase Manager / Branch Manager) with zero Incentive/Salary access */
+  demandOnlyAccount: CustomerDemandRoleAssignment | null;
+  /** Set if a suspended/removed dedicated Customer Demands account attempts to sign in */
+  demandAccessBlockedReason: string | null;
   portalMode: PortalMode;
   setPortalMode: (mode: PortalMode) => void;
   signInAdminWithGoogle: () => Promise<void>;
@@ -186,6 +192,9 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
   const [adminAccessBlockedReason, setAdminAccessBlockedReason] = useState<string | null>(null);
   const [isDedicatedStaffApp] = useState<boolean>(detectDedicatedStaffApp);
   const [employeeProfile, setEmployeeProfile] = useState<Employee | null>(null);
+  const [demandOnlyAccount, setDemandOnlyAccount] =
+    useState<CustomerDemandRoleAssignment | null>(null);
+  const [demandAccessBlockedReason, setDemandAccessBlockedReason] = useState<string | null>(null);
   const [portalMode, setPortalMode] = useState<PortalMode>(detectInitialPortalMode);
 
   // When running as the dedicated Staff Mobile App (/staff or staff.<domain>),
@@ -233,18 +242,43 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
         if (access.blockedReason) {
           // Immediately revoke suspended/removed Admin sessions
           setEmployeeProfile(null);
+          setDemandOnlyAccount(null);
           await signOut(auth).catch(() => undefined);
         } else if (!access.isSuperAdmin) {
-          await loadProfile(nextUser);
-          setPortalMode('staff');
+          const [emp, demandRole] = await Promise.all([
+            fetchOwnEmployeeProfile().catch(() => null),
+            fetchOwnDemandRoleAssignment(nextUser.uid).catch(() => null),
+          ]);
+          if (!emp && demandRole) {
+            if (demandRole.active) {
+              setEmployeeProfile(null);
+              setDemandOnlyAccount(demandRole);
+              setDemandAccessBlockedReason(null);
+              setPortalMode('staff');
+            } else {
+              setEmployeeProfile(null);
+              setDemandOnlyAccount(null);
+              setDemandAccessBlockedReason(
+                'Your Customer Demands account has been suspended by Admin.',
+              );
+              await signOut(auth).catch(() => undefined);
+            }
+          } else {
+            setDemandOnlyAccount(null);
+            setDemandAccessBlockedReason(null);
+            setEmployeeProfile(emp);
+            setPortalMode('staff');
+          }
         } else {
           setEmployeeProfile(null);
+          setDemandOnlyAccount(null);
         }
       } else {
         setIsMainOwner(false);
         setIsSuperAdmin(false);
         setAdminAccount(null);
         setEmployeeProfile(null);
+        setDemandOnlyAccount(null);
       }
       setLoading(false);
     });
@@ -292,6 +326,40 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
     });
     return () => unsub();
   }, [user, activeEmployeeId]);
+
+  // Real-time revocation listener for dedicated Customer Demands accounts:
+  // If Admin suspends, rotates password, or deletes the role doc, sign out immediately.
+  const hasDemandOnlyAccount = !isSuperAdmin && Boolean(demandOnlyAccount);
+  useEffect(() => {
+    if (!user || !hasDemandOnlyAccount) return;
+    const unsub = onSnapshot(
+      doc(db, 'customer_demand_roles', user.uid),
+      (snap) => {
+        if (!snap.exists()) {
+          setDemandAccessBlockedReason(
+            'Your Customer Demands access was removed or your password was reset by Admin.',
+          );
+          setDemandOnlyAccount(null);
+          void signOut(auth).catch(() => undefined);
+          return;
+        }
+        const live = snap.data() as CustomerDemandRoleAssignment;
+        if (!live.active) {
+          setDemandAccessBlockedReason(
+            'Your Customer Demands account has been suspended by Admin.',
+          );
+          setDemandOnlyAccount(null);
+          void signOut(auth).catch(() => undefined);
+          return;
+        }
+        setDemandOnlyAccount(live);
+      },
+      () => {
+        // Ignore transient snapshot errors
+      },
+    );
+    return () => unsub();
+  }, [user, hasDemandOnlyAccount]);
 
   const signInAdminWithGoogle = async () => {
     setAdminAccessBlockedReason(null);
@@ -396,16 +464,26 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
     }
 
     let firstError: unknown = null;
+    let lastDemandBlockedReason: string | null = null;
     for (let i = 0; i < candidateEmails.length; i += 1) {
       const candidateEmail = candidateEmails[i];
       try {
-        await signInWithEmailAndPassword(auth, candidateEmail, password);
-        // Verify this signed-in UID maps to an active/current employee record (skip stale rotated slots)
+        const cred = await signInWithEmailAndPassword(auth, candidateEmail, password);
+        // 1. Check standard Employee Master profile (unchanged existing path)
         const matchedProfile = await fetchOwnEmployeeProfile();
         if (matchedProfile) {
           return;
         }
-        // Signed into an old revoked password slot whose authUid was rotated away -> sign out and check newer slots
+        // 2. Check dedicated Customer Demands account (CRM / Purchase Manager / Branch Manager)
+        const demandRole = await fetchOwnDemandRoleAssignment(cred.user.uid);
+        if (demandRole) {
+          if (demandRole.active) {
+            return;
+          }
+          lastDemandBlockedReason =
+            'This Customer Demands account has been suspended by Admin.';
+        }
+        // Signed into an old revoked password slot -> sign out and check newer rotated slots
         await signOut(auth).catch(() => undefined);
       } catch (err: unknown) {
         if (i === 0) firstError = err;
@@ -416,6 +494,9 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
           throw err;
         }
       }
+    }
+    if (lastDemandBlockedReason) {
+      throw new Error(lastDemandBlockedReason);
     }
     throw firstError || new Error('Invalid Login ID or password.');
   };
@@ -476,11 +557,13 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
 
   const logout = async () => {
     setAdminAccessBlockedReason(null);
+    setDemandAccessBlockedReason(null);
     await signOut(auth);
     setIsMainOwner(false);
     setIsSuperAdmin(false);
     setAdminAccount(null);
     setEmployeeProfile(null);
+    setDemandOnlyAccount(null);
   };
 
   const refreshEmployeeProfile = async () => {
@@ -501,6 +584,8 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
         isDedicatedStaffApp,
         employeeProfile,
         employeeLoginGate,
+        demandOnlyAccount,
+        demandAccessBlockedReason,
         portalMode,
         setPortalMode,
         signInAdminWithGoogle,
