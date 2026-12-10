@@ -1,4 +1,4 @@
-import React, { createContext, useContext, useEffect, useState } from 'react';
+import React, { createContext, useContext, useEffect, useRef, useState } from 'react';
 import {
   browserPopupRedirectResolver,
   EmailAuthProvider,
@@ -196,6 +196,8 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
     useState<CustomerDemandRoleAssignment | null>(null);
   const [demandAccessBlockedReason, setDemandAccessBlockedReason] = useState<string | null>(null);
   const [portalMode, setPortalMode] = useState<PortalMode>(detectInitialPortalMode);
+  const authSeqRef = useRef(0);
+  const loginProbeInProgressRef = useRef(false);
 
   // When running as the dedicated Staff Mobile App (/staff or staff.<domain>),
   // link the standalone Staff PWA manifest & app title so Home Screen installs launch directly into Staff App.
@@ -230,10 +232,19 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
 
   useEffect(() => {
     const unsub = onAuthStateChanged(auth, async (nextUser) => {
+      // While signInEmployeeWithLoginId is probing candidate rotation slots,
+      // avoid flushing intermediate/unlinked auth states into the UI.
+      if (loginProbeInProgressRef.current) {
+        return;
+      }
+
+      const seq = ++authSeqRef.current;
       setLoading(true);
       setUser(nextUser);
       if (nextUser) {
         const access = await resolveAdminAccess(nextUser);
+        if (seq !== authSeqRef.current) return;
+
         setIsMainOwner(access.isMainOwner);
         setIsSuperAdmin(access.isSuperAdmin);
         setAdminAccount(access.adminAccount);
@@ -249,7 +260,12 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
             fetchOwnEmployeeProfile().catch(() => null),
             fetchOwnDemandRoleAssignment(nextUser.uid).catch(() => null),
           ]);
-          if (!emp && demandRole) {
+          if (seq !== authSeqRef.current) return;
+
+          const isDemandOnlyRoute = Boolean(
+            demandRole && (!emp || demandRole.accountType === 'DEDICATED_DEMANDS'),
+          );
+          if (isDemandOnlyRoute && demandRole) {
             if (demandRole.active) {
               setEmployeeProfile(null);
               setDemandOnlyAccount(demandRole);
@@ -280,7 +296,9 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
         setEmployeeProfile(null);
         setDemandOnlyAccount(null);
       }
-      setLoading(false);
+      if (seq === authSeqRef.current) {
+        setLoading(false);
+      }
     });
     return () => unsub();
   }, []);
@@ -420,6 +438,7 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
 
   const signInEmployeeWithLoginId = async (loginId: string, password: string) => {
     setAdminAccessBlockedReason(null);
+    setDemandAccessBlockedReason(null);
     const trimmed = loginId.trim();
     const cleanUpper = trimmed.toUpperCase().replace(/[^A-Z0-9_-]/g, '');
 
@@ -465,36 +484,89 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
 
     let firstError: unknown = null;
     let lastDemandBlockedReason: string | null = null;
-    for (let i = 0; i < candidateEmails.length; i += 1) {
-      const candidateEmail = candidateEmails[i];
-      try {
-        const cred = await signInWithEmailAndPassword(auth, candidateEmail, password);
-        // 1. Check standard Employee Master profile (unchanged existing path)
-        const matchedProfile = await fetchOwnEmployeeProfile();
-        if (matchedProfile) {
-          return;
-        }
-        // 2. Check dedicated Customer Demands account (CRM / Purchase Manager / Branch Manager)
-        const demandRole = await fetchOwnDemandRoleAssignment(cred.user.uid);
-        if (demandRole) {
-          if (demandRole.active) {
+    let authenticated = false;
+
+    loginProbeInProgressRef.current = true;
+    try {
+      for (let i = 0; i < candidateEmails.length; i += 1) {
+        const candidateEmail = candidateEmails[i];
+        try {
+          const cred = await signInWithEmailAndPassword(auth, candidateEmail, password);
+          await cred.user.getIdToken(true).catch(() => undefined);
+
+          // Check BOTH Employee Master and dedicated Customer Demands role safely in parallel
+          const [matchedProfile, demandRole] = await Promise.all([
+            fetchOwnEmployeeProfile().catch(() => null),
+            fetchOwnDemandRoleAssignment(cred.user.uid).catch(() => null),
+          ]);
+
+          const isDemandOnlyRoute = Boolean(
+            demandRole && (!matchedProfile || demandRole.accountType === 'DEDICATED_DEMANDS'),
+          );
+
+          if (isDemandOnlyRoute && demandRole) {
+            if (demandRole.active) {
+              authSeqRef.current += 1;
+              setUser(cred.user);
+              setIsMainOwner(false);
+              setIsSuperAdmin(false);
+              setAdminAccount(null);
+              setEmployeeProfile(null);
+              setDemandOnlyAccount(demandRole);
+              setDemandAccessBlockedReason(null);
+              setPortalMode('staff');
+              setLoading(false);
+              authenticated = true;
+              return;
+            }
+            lastDemandBlockedReason =
+              'This Customer Demands account has been suspended by Admin.';
+            await signOut(auth).catch(() => undefined);
+            continue;
+          }
+
+          if (matchedProfile) {
+            authSeqRef.current += 1;
+            setUser(cred.user);
+            setIsMainOwner(false);
+            setIsSuperAdmin(false);
+            setAdminAccount(null);
+            setDemandOnlyAccount(null);
+            setDemandAccessBlockedReason(null);
+            setEmployeeProfile(matchedProfile);
+            setPortalMode('staff');
+            setLoading(false);
+            authenticated = true;
             return;
           }
-          lastDemandBlockedReason =
-            'This Customer Demands account has been suspended by Admin.';
-        }
-        // Signed into an old revoked password slot -> sign out and check newer rotated slots
-        await signOut(auth).catch(() => undefined);
-      } catch (err: unknown) {
-        if (i === 0) firstError = err;
-        const code = (err as { code?: string })?.code || '';
-        const canRetryNext =
-          code === 'auth/invalid-credential' || code === 'auth/user-not-found';
-        if (!canRetryNext) {
-          throw err;
+
+          // Signed into an old revoked password slot -> sign out and check newer rotated slots
+          await signOut(auth).catch(() => undefined);
+        } catch (err: unknown) {
+          if (i === 0) firstError = err;
+          const code = (err as { code?: string })?.code || '';
+          const canRetryNext =
+            code === 'auth/invalid-credential' || code === 'auth/user-not-found';
+          if (!canRetryNext) {
+            await signOut(auth).catch(() => undefined);
+            throw err;
+          }
         }
       }
+    } finally {
+      loginProbeInProgressRef.current = false;
+      if (!authenticated && !auth.currentUser) {
+        authSeqRef.current += 1;
+        setUser(null);
+        setIsMainOwner(false);
+        setIsSuperAdmin(false);
+        setAdminAccount(null);
+        setEmployeeProfile(null);
+        setDemandOnlyAccount(null);
+        setLoading(false);
+      }
     }
+
     if (lastDemandBlockedReason) {
       throw new Error(lastDemandBlockedReason);
     }

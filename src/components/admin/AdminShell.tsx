@@ -396,7 +396,14 @@ export function AdminShell() {
         let sl: SalarySlip[] | null = null;
         try {
           sl = await listAllSalarySlips({ monthKey: targetSalaryMonth, forceServer });
-          loadedSalaryMonthRef.current = targetSalaryMonth || 'ALL';
+          // If the auto-scoped month (e.g. latest incentive month) has 0 salary slips,
+          // fall back to loading all uploaded salary slip months so Nov 2026 etc. are never hidden.
+          if (targetSalaryMonth && sl.length === 0) {
+            sl = await listAllSalarySlips({ forceServer });
+            loadedSalaryMonthRef.current = 'ALL';
+          } else {
+            loadedSalaryMonthRef.current = targetSalaryMonth || 'ALL';
+          }
         } catch (slErr) {
           if (isFirestoreQuotaExceededError(slErr)) {
             hitQuota = true;
@@ -489,11 +496,18 @@ export function AdminShell() {
           return;
         }
         if (scope === 'salary') {
-          const [sl, e] = await Promise.all([
-            listAllSalarySlips({ monthKey: resolvedDataMonthKey, forceServer: true }),
+          const salaryQueryMonth =
+            loadedSalaryMonthRef.current === 'ALL' ? undefined : resolvedDataMonthKey;
+          const [slRaw, e] = await Promise.all([
+            listAllSalarySlips({ monthKey: salaryQueryMonth, forceServer: true }),
             listEmployees({ forceServer: true }),
           ]);
-          loadedSalaryMonthRef.current = resolvedMonthScopeToken;
+          const sl =
+            salaryQueryMonth && slRaw.length === 0
+              ? await listAllSalarySlips({ forceServer: true })
+              : slRaw;
+          loadedSalaryMonthRef.current =
+            salaryQueryMonth && slRaw.length > 0 ? salaryQueryMonth : 'ALL';
           setSalarySlips(sl);
           setEmployees(e);
           return;
@@ -612,11 +626,20 @@ export function AdminShell() {
     let cancelled = false;
     const syncMonthChange = async () => {
       const tasks: Array<Promise<void>> = [];
-      if (loadedSalaryMonthRef.current && loadedSalaryMonthRef.current !== resolvedMonthScopeToken) {
+      if (
+        loadedSalaryMonthRef.current &&
+        loadedSalaryMonthRef.current !== resolvedMonthScopeToken &&
+        !(safeActiveTab === 'salary' && loadedSalaryMonthRef.current === 'ALL' && dataMonthScope === 'AUTO_LATEST')
+      ) {
         tasks.push(
-          listAllSalarySlips({ monthKey: resolvedDataMonthKey }).then((sl) => {
+          listAllSalarySlips({ monthKey: resolvedDataMonthKey }).then(async (slRaw) => {
+            const sl =
+              resolvedDataMonthKey && slRaw.length === 0
+                ? await listAllSalarySlips()
+                : slRaw;
             if (!cancelled) {
-              loadedSalaryMonthRef.current = resolvedMonthScopeToken;
+              loadedSalaryMonthRef.current =
+                resolvedDataMonthKey && slRaw.length > 0 ? resolvedMonthScopeToken : 'ALL';
               setSalarySlips(sl);
             }
           }),
@@ -656,7 +679,9 @@ export function AdminShell() {
 
   // Lazy-load heavy secondary collections ONLY once when the Admin opens a tab that uses them
   useEffect(() => {
-    const needed: Array<'incentives' | 'history' | 'payouts' | 'adjustments' | 'targets' | 'loans'> = [];
+    const needed: Array<
+      'incentives' | 'history' | 'payouts' | 'adjustments' | 'targets' | 'loans' | 'salary-all'
+    > = [];
     if (
       safeActiveTab === 'import' ||
       safeActiveTab === 'analytics' ||
@@ -666,6 +691,9 @@ export function AdminShell() {
       safeActiveTab === 'history'
     ) {
       needed.push('incentives');
+    }
+    if (safeActiveTab === 'salary' || safeActiveTab === 'branch-reports') {
+      needed.push('salary-all');
     }
     if (safeActiveTab === 'history') {
       needed.push('history');
@@ -694,6 +722,12 @@ export function AdminShell() {
           loadedIncentiveMonthRef.current !== resolvedMonthScopeToken
         );
       }
+      if (k === 'salary-all') {
+        return (
+          loadedSalaryMonthRef.current !== 'ALL' ||
+          (!loadedScopesRef.current.has('salary-all') && salarySlips.length === 0)
+        );
+      }
       return !loadedScopesRef.current.has(k);
     });
     if (toFetch.length === 0) return;
@@ -702,7 +736,17 @@ export function AdminShell() {
     const run = async () => {
       const tasks: Array<Promise<void>> = [];
       for (const scope of toFetch) {
-        if (scope === 'incentives') {
+        if (scope === 'salary-all') {
+          tasks.push(
+            listAllSalarySlips({ forceServer: salarySlips.length === 0 }).then((sl) => {
+              if (!cancelled) {
+                loadedScopesRef.current.add('salary-all');
+                loadedSalaryMonthRef.current = 'ALL';
+                setSalarySlips(sl);
+              }
+            }),
+          );
+        } else if (scope === 'incentives') {
           tasks.push(
             listAllPublishedIncentives({ monthKey: resolvedDataMonthKey }).then((pi) => {
               if (!cancelled) {

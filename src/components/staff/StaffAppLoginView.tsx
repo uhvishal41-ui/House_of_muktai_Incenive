@@ -8,7 +8,7 @@ import { BrandLogo, CompanyFooter } from '../common/BrandLogo';
 import { PWAInstallButton } from '../common/PWAInstallButton';
 
 export function StaffAppLoginView() {
-  const { signInEmployeeWithLoginId } = useAuth();
+  const { signInEmployeeWithLoginId, demandAccessBlockedReason } = useAuth();
   const [lang, setLang] = useState<AppLang>(() => getSavedLang());
   const isMr = lang === 'mr';
 
@@ -17,6 +17,7 @@ export function StaffAppLoginView() {
   const [showPassword, setShowPassword] = useState(false);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const visibleError = error || demandAccessBlockedReason;
 
   const toggleLang = (next: AppLang) => {
     setLang(next);
@@ -134,7 +135,7 @@ export function StaffAppLoginView() {
 
           <div className="p-6 space-y-5">
             <AnimatePresence>
-              {error && (
+              {visibleError && (
                 <motion.div
                   role="alert"
                   initial={{ opacity: 0, y: -4 }}
@@ -143,7 +144,7 @@ export function StaffAppLoginView() {
                   transition={{ duration: 0.16 }}
                   className="p-3 rounded-xl bg-red-50 border border-red-200 text-xs text-red-800 leading-snug"
                 >
-                  {error}
+                  {visibleError}
                 </motion.div>
               )}
             </AnimatePresence>

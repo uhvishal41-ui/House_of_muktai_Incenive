@@ -4,6 +4,7 @@ import {
   deleteDoc,
   doc,
   getDoc,
+  getDocFromServer,
   getDocs,
   limit,
   query,
@@ -64,20 +65,21 @@ export async function fetchOwnCustomerDemandRole(
 ): Promise<EffectiveDemandRoleContext | null> {
   if (!authUid) return null;
   try {
-    const snap = await getDoc(doc(db, DEMAND_ROLES_COLLECTION, authUid));
-    if (snap.exists()) {
-      const data = snap.data() as CustomerDemandRoleAssignment;
-      if (data.active) {
-        return {
-          role: data.role,
-          assignedSection: data.role === 'Purchase_Manager' && data.assignedSection ? data.assignedSection : undefined,
-          assignedBranchId: data.role === 'Branch_Manager' ? data.assignedBranchId : undefined,
-          assignedBranchName: data.role === 'Branch_Manager' ? data.assignedBranchName : undefined,
-          actorName: data.displayName || employeeProfile?.fullName || auth.currentUser?.email || 'Team Member',
-          actorUid: authUid,
-          canSwitchPreview: false,
-        };
-      }
+    const data = await fetchOwnDemandRoleAssignment(authUid);
+    if (data && data.active) {
+      return {
+        role: data.role,
+        assignedSection:
+          data.role === 'Purchase_Manager' && data.assignedSection
+            ? data.assignedSection
+            : undefined,
+        assignedBranchId: data.role === 'Branch_Manager' ? data.assignedBranchId : undefined,
+        assignedBranchName: data.role === 'Branch_Manager' ? data.assignedBranchName : undefined,
+        actorName:
+          data.displayName || employeeProfile?.fullName || auth.currentUser?.email || 'Team Member',
+        actorUid: authUid,
+        canSwitchPreview: false,
+      };
     }
   } catch {
     // Non-fatal: fall back cleanly to Branch Manager check if applicable
@@ -100,18 +102,46 @@ export async function fetchOwnCustomerDemandRole(
 
 /**
  * Reads the signed-in user's raw `/customer_demand_roles/{uid}` document (1 doc read).
- * Used by AuthContext to route dedicated Customer Demands logins directly to the isolated portal.
+ * Uses `getDocFromServer` with a single fresh-token retry so newly signed-in dedicated accounts
+ * are never misrouted by IndexedDB cache misses or brief Auth->Firestore token propagation delays.
  */
 export async function fetchOwnDemandRoleAssignment(
   authUid: string,
 ): Promise<CustomerDemandRoleAssignment | null> {
   if (!authUid) return null;
+  const roleRef = doc(db, DEMAND_ROLES_COLLECTION, authUid);
+
   try {
-    const snap = await getDoc(doc(db, DEMAND_ROLES_COLLECTION, authUid));
-    if (!snap.exists()) return null;
-    return snap.data() as CustomerDemandRoleAssignment;
-  } catch {
-    return null;
+    const serverSnap = await getDocFromServer(roleRef);
+    return serverSnap.exists() ? (serverSnap.data() as CustomerDemandRoleAssignment) : null;
+  } catch (firstErr: unknown) {
+    const code = String((firstErr as { code?: string })?.code || '').toLowerCase();
+    // Retry once after refreshing the ID token if Firestore hit a brief post-login token race
+    if (
+      code === 'permission-denied' ||
+      code === 'unauthenticated' ||
+      code === 'unavailable'
+    ) {
+      try {
+        if (auth.currentUser && auth.currentUser.uid === authUid) {
+          await auth.currentUser.getIdToken(true);
+        }
+        await new Promise((resolve) => setTimeout(resolve, 280));
+        const retrySnap = await getDocFromServer(roleRef);
+        return retrySnap.exists() ? (retrySnap.data() as CustomerDemandRoleAssignment) : null;
+      } catch {
+        // Fall through to cache fallback below
+      }
+    }
+
+    // Fallback to standard getDoc (IndexedDB cache) when offline or quota-limited
+    try {
+      const cachedSnap = await getDoc(roleRef);
+      return cachedSnap.exists() ? (cachedSnap.data() as CustomerDemandRoleAssignment) : null;
+    } catch (fallbackErr: unknown) {
+      console.warn('Unable to read customer_demand_roles doc:', fallbackErr);
+      return null;
+    }
   }
 }
 

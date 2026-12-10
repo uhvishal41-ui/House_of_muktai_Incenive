@@ -8335,6 +8335,160 @@ test('101. Dedicated Customer Demands accounts are managed directly via Login ID
   assert.ok(rulesText.includes("data.accountType == 'DEDICATED_DEMANDS'"), 'firestore.rules must validate DEDICATED_DEMANDS accountType');
 });
 
+// =========================================================================
+// TEST 102: Dedicated Customer Demands Login Resilience (Zero "Account Not Linked" Race)
+// =========================================================================
+test('102. Dedicated Customer Demands logins short-circuit self-read in firestore.rules, retry token propagation, and serialize AuthContext login state', () => {
+  const rulesText = fs.readFileSync(path.resolve(process.cwd(), 'firestore.rules'), 'utf-8');
+  const demandRolesBlockStart = rulesText.indexOf('match /customer_demand_roles/{authUid}');
+  assert.ok(demandRolesBlockStart > 0, 'customer_demand_roles match block must exist');
+  const demandRolesBlock = rulesText.slice(demandRolesBlockStart, demandRolesBlockStart + 280);
+  const idxSelfRead = demandRolesBlock.indexOf('request.auth.uid == authUid');
+  const idxSuperAdmin = demandRolesBlock.indexOf('isSuperAdmin()');
+  assert.ok(
+    idxSelfRead > 0 && idxSuperAdmin > 0 && idxSelfRead < idxSuperAdmin,
+    'customer_demand_roles allow get must short-circuit (request.auth.uid == authUid) BEFORE isSuperAdmin()',
+  );
+  assert.ok(
+    rulesText.includes("'email_verified' in request.auth.token"),
+    'firestore.rules must guard email_verified key existence for Email/Password tokens',
+  );
+
+  const serviceSrc = fs.readFileSync(
+    path.resolve(process.cwd(), 'src/services/customerDemandsService.ts'),
+    'utf-8',
+  );
+  assert.ok(
+    serviceSrc.includes('getDocFromServer(roleRef)'),
+    'fetchOwnDemandRoleAssignment must read live server doc first to avoid stale cache misses',
+  );
+  assert.ok(
+    serviceSrc.includes('getIdToken(true)'),
+    'fetchOwnDemandRoleAssignment must refresh ID token and retry on transient post-login permission-denied',
+  );
+
+  const authSrc = fs.readFileSync(
+    path.resolve(process.cwd(), 'src/context/AuthContext.tsx'),
+    'utf-8',
+  );
+  assert.ok(authSrc.includes('authSeqRef'), 'AuthContext must serialize async onAuthStateChanged updates');
+  assert.ok(
+    authSrc.includes('loginProbeInProgressRef'),
+    'AuthContext must pause onAuthStateChanged flushes while probing candidate login slots',
+  );
+  assert.ok(
+    authSrc.includes('fetchOwnEmployeeProfile().catch(() => null)'),
+    'signInEmployeeWithLoginId must catch employees query errors so dedicated demand role check always executes',
+  );
+  assert.ok(
+    authSrc.includes('setDemandOnlyAccount(demandRole)'),
+    'signInEmployeeWithLoginId must atomically set demandOnlyAccount before returning',
+  );
+});
+
+// =========================================================================
+// TEST 103: 1-Click Remove Commission from Published Salary Slips
+// =========================================================================
+test('103. prepareCommissionRemovedSlip deducts exact salesCommissionPaise from Gross & Net Salary, skips negative-net slips safely, and SalarySlipsManager exposes Remove Commission button', async () => {
+  const { prepareCommissionRemovedSlip } = await import('../src/services/salarySlipService.ts');
+
+  const sampleSlip = {
+    slipId: '2026-11__EMP001',
+    monthKey: '2026-11',
+    employeeId: 'EMP001',
+    authUid: 'uid_emp_001',
+    employeeName: 'Ramesh Patil',
+    branchId: 'BEED',
+    branchName: 'BEED',
+    designation: 'Sales Executive',
+    departmentId: 'SAREE' as const,
+    departmentName: 'Saree',
+    totalDays: 30,
+    presentDays: 28,
+    paidDays: 30,
+    lopDays: 0,
+    weeklyOffDays: 4,
+    paidLeaveDays: 0,
+    overtimeDays: 0,
+    overtimeHours: 0,
+    basicPaise: 1200000,
+    dearnessAllowancePaise: 0,
+    hraPaise: 300000,
+    attendanceAllowancePaise: 0,
+    washingAllowancePaise: 0,
+    conveyancePaise: 0,
+    medicalAllowancePaise: 0,
+    leaveTravelAllowancePaise: 0,
+    communicationExpensesPaise: 0,
+    healthClubAllowancePaise: 0,
+    adhocAllowancePaise: 0,
+    travelingAllowancePaise: 0,
+    salesCommissionPaise: 250000, // ₹2,500 commission
+    specialAllowancePaise: 0,
+    overtimePaise: 0,
+    incentivePaise: 0,
+    arrearsPaise: 0,
+    otherEarningsPaise: 0,
+    grossEarningsPaise: 1750000, // ₹17,500
+    pfPaise: 100000,
+    esicPaise: 0,
+    ptPaise: 20000,
+    lwfPaise: 0,
+    advanceRecoveryPaise: 0,
+    tdsPaise: 0,
+    penaltyPaise: 0,
+    insurancePaise: 0,
+    otherDeductionPaise: 0,
+    totalDeductionsPaise: 120000, // ₹1,200
+    netPayablePaise: 1630000, // ₹16,300
+    paymentMode: 'NEFT' as const,
+    paymentReference: '',
+    paymentDate: '',
+    remarks: '',
+    employeeVisible: true,
+    uploadedByEmail: 'uhvishal41@gmail.com',
+    uploadedAt: '2026-12-01T10:00:00.000Z',
+    updatedAt: '2026-12-01T10:00:00.000Z',
+  };
+
+  // 1. Standard case: ₹2,500 commission removed -> Gross ₹15,000, Net ₹13,800
+  const okRes = prepareCommissionRemovedSlip(
+    sampleSlip,
+    'uhvishal41@gmail.com',
+    '2026-12-09T12:00:00.000Z',
+  );
+  assert.equal(okRes.error, null);
+  assert.ok(okRes.slip);
+  assert.equal(okRes.commissionRemovedPaise, 250000);
+  assert.equal(okRes.slip.salesCommissionPaise, 0);
+  assert.equal(okRes.slip.grossEarningsPaise, 1500000);
+  assert.equal(okRes.slip.netPayablePaise, 1380000);
+  assert.equal(okRes.slip.uploadedAt, '2026-12-01T10:00:00.000Z', 'Must preserve immutable uploadedAt');
+
+  // 2. Edge case: deductions exceed non-commission gross -> safely rejected so batch skips instead of failing Firestore rules
+  const highDedSlip = {
+    ...sampleSlip,
+    advanceRecoveryPaise: 1500000,
+    totalDeductionsPaise: 1620000,
+    netPayablePaise: 130000,
+  };
+  const negRes = prepareCommissionRemovedSlip(
+    highDedSlip,
+    'uhvishal41@gmail.com',
+    '2026-12-09T12:00:00.000Z',
+  );
+  assert.equal(negRes.slip, null);
+  assert.ok(negRes.error && negRes.error.includes('Deductions exceed'));
+
+  // 3. UI wiring check in SalarySlipsManager
+  const mgrSrc = fs.readFileSync(
+    path.resolve(process.cwd(), 'src/components/admin/SalarySlipsManager.tsx'),
+    'utf-8',
+  );
+  assert.ok(mgrSrc.includes('removeCommissionFromSalarySlipsBatch'), 'SalarySlipsManager must wire removeCommissionFromSalarySlipsBatch');
+  assert.ok(mgrSrc.includes('Remove Commission ('), 'SalarySlipsManager must render Remove Commission button');
+});
+
 
 
 

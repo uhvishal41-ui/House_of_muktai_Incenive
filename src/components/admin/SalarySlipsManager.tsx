@@ -15,6 +15,7 @@ import {
   Landmark,
   Lock,
   MessageCircle,
+  MinusCircle,
   ReceiptIndianRupee,
   Search,
   ShieldCheck,
@@ -73,6 +74,7 @@ import {
   deleteSalarySlipsBatch,
   moveSalarySlipsToMonthBatch,
   publishSalarySlipsBatch,
+  removeCommissionFromSalarySlipsBatch,
 } from '../../services/salarySlipService';
 import { DEFAULT_PORTAL_VISIBILITY } from '../../services/departmentVisibilityService';
 import {
@@ -225,6 +227,8 @@ export function SalarySlipsManager({
   const [movingMonthBusy, setMovingMonthBusy] = useState(false);
   const [confirmBulkDeleteOpen, setConfirmBulkDeleteOpen] = useState(false);
   const [bulkDeletingBusy, setBulkDeletingBusy] = useState(false);
+  const [confirmRemoveCommissionOpen, setConfirmRemoveCommissionOpen] = useState(false);
+  const [removingCommissionBusy, setRemovingCommissionBusy] = useState(false);
 
   const filteredSlips = useMemo(() => {
     const q = search.trim().toLowerCase();
@@ -909,6 +913,66 @@ export function SalarySlipsManager({
       filteredSlips.some((s) => isMonthPayrollLockedLocal(s.monthKey, payrollLockSettings)),
     [filteredSlips, payrollLockSettings],
   );
+
+  const filteredSlipsWithCommission = useMemo(
+    () => filteredSlips.filter((s) => (s.salesCommissionPaise || 0) > 0),
+    [filteredSlips],
+  );
+
+  const filteredCommissionTotalPaise = useMemo(
+    () =>
+      filteredSlipsWithCommission.reduce((sum, s) => sum + (s.salesCommissionPaise || 0), 0),
+    [filteredSlipsWithCommission],
+  );
+
+  const handleRemoveCommissionFromFilteredSlips = async () => {
+    if (filteredSlipsWithCommission.length === 0) return;
+    if (filteredSlipsHaveLockedMonth) {
+      setFeedback({
+        type: 'err',
+        text: 'One or more filtered salary slips belong to a Locked Month. Unlock the month in Pro Insights & Loans first.',
+      });
+      return;
+    }
+    setRemovingCommissionBusy(true);
+    setFeedback(null);
+    try {
+      const monthDesc =
+        filterMonth === 'ALL' ? 'all filtered months' : formatMonthLabel(filterMonth);
+      const branchDesc =
+        filterBranch === 'ALL'
+          ? 'All Branches'
+          : branches.find((b) => b.branchId === filterBranch)?.branchName || filterBranch;
+      const res = await removeCommissionFromSalarySlipsBatch({
+        slips: filteredSlipsWithCommission,
+        scopeLabel: `${monthDesc} (${branchDesc})`,
+      });
+      setConfirmRemoveCommissionOpen(false);
+      if (res.updatedCount === 0 && res.skipped.length > 0) {
+        setFeedback({
+          type: 'err',
+          text: `Could not deduct commission for ${res.skipped.length} slip(s) because remaining salary would become negative (e.g. ${res.skipped[0].employeeName}: ${res.skipped[0].reason}).`,
+        });
+      } else {
+        const skippedNote =
+          res.skipped.length > 0
+            ? ` (${res.skipped.length} slip(s) skipped to avoid negative Net Salary: ${res.skipped.slice(0, 3).map((s) => s.employeeName).join(', ')}).`
+            : '.';
+        setFeedback({
+          type: 'ok',
+          text: `Deducted ${formatINRFromPaise(res.totalCommissionRemovedPaise)} total Commission from ${res.updatedCount} salary slip(s) for ${monthDesc}. Gross & Net Salary updated${skippedNote}`,
+        });
+        await onRefresh();
+      }
+    } catch (err) {
+      setFeedback({
+        type: 'err',
+        text: err instanceof Error ? err.message : 'Unable to remove commission from salary slips.',
+      });
+    } finally {
+      setRemovingCommissionBusy(false);
+    }
+  };
 
   const handleBulkDeleteFilteredSlips = async () => {
     if (filteredSlips.length === 0) return;
@@ -1697,9 +1761,25 @@ export function SalarySlipsManager({
 
             <button
               type="button"
+              disabled={filteredSlipsWithCommission.length === 0 || filteredSlipsHaveLockedMonth}
+              onClick={() => {
+                setShowMoveMonthBar(false);
+                setConfirmBulkDeleteOpen(false);
+                setConfirmRemoveCommissionOpen((v) => !v);
+              }}
+              className="h-9 px-3 rounded-lg border border-amber-300 bg-amber-50 hover:bg-amber-100 text-amber-950 text-xs font-semibold inline-flex items-center gap-1.5 whitespace-nowrap cursor-pointer disabled:opacity-50"
+              title="Deduct Sales Commission (set to ₹0) from all filtered salary slips so Gross & Net Salary decrease by the Commission amount"
+            >
+              <MinusCircle className="w-3.5 h-3.5 text-amber-700" />
+              <span>Remove Commission ({filteredSlipsWithCommission.length})</span>
+            </button>
+
+            <button
+              type="button"
               disabled={filteredSlips.length === 0 || filteredSlipsHaveLockedMonth}
               onClick={() => {
                 setConfirmBulkDeleteOpen(false);
+                setConfirmRemoveCommissionOpen(false);
                 if (!showMoveMonthBar && filterMonth !== 'ALL') {
                   setMoveTargetMonth(getPreviousMonthKey(filterMonth));
                 }
@@ -1718,6 +1798,7 @@ export function SalarySlipsManager({
                 disabled={filteredSlips.length === 0 || filteredSlipsHaveLockedMonth}
                 onClick={() => {
                   setShowMoveMonthBar(false);
+                  setConfirmRemoveCommissionOpen(false);
                   setConfirmBulkDeleteOpen((v) => !v);
                 }}
                 className="h-9 px-3 rounded-lg border border-red-200 bg-red-50 hover:bg-red-100 text-red-700 text-xs font-semibold inline-flex items-center gap-1.5 whitespace-nowrap cursor-pointer disabled:opacity-50"
@@ -1729,6 +1810,53 @@ export function SalarySlipsManager({
             )}
           </div>
         </div>
+
+        {/* Inline 1-Click Remove Commission Confirmation Bar */}
+        {confirmRemoveCommissionOpen && filteredSlipsWithCommission.length > 0 && (
+          <div className="px-4 py-3 bg-amber-50 border-b border-amber-200 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+            <div className="text-xs text-amber-950">
+              <p className="font-bold flex items-center gap-1.5">
+                <MinusCircle className="w-4 h-4 text-amber-700" />
+                Deduct Sales Commission ({formatINRFromPaise(filteredCommissionTotalPaise)}) from{' '}
+                {filteredSlipsWithCommission.length} Salary Slip(s)?
+              </p>
+              <p className="text-[11px] text-amber-900 mt-0.5">
+                Filter selected:{' '}
+                <strong>
+                  {filterMonth === 'ALL' ? 'All Months' : formatMonthLabel(filterMonth)}
+                </strong>{' '}
+                ·{' '}
+                <strong>
+                  {filterBranch === 'ALL'
+                    ? 'All 12 Branches'
+                    : branches.find((b) => b.branchId === filterBranch)?.branchName || filterBranch}
+                </strong>
+                . This sets <strong>Sales Commission = ₹0</strong> and reduces each employee&apos;s{' '}
+                <strong>Gross Earnings</strong> and <strong>Net Salary</strong> (including PDF payslips) by their exact Commission amount.
+              </p>
+            </div>
+            <div className="flex items-center gap-2 shrink-0">
+              <button
+                type="button"
+                disabled={removingCommissionBusy}
+                onClick={() => void handleRemoveCommissionFromFilteredSlips()}
+                className="h-8 px-3 rounded-lg bg-amber-700 hover:bg-amber-800 text-white text-xs font-semibold cursor-pointer disabled:opacity-50"
+              >
+                {removingCommissionBusy
+                  ? 'Updating Slips...'
+                  : `Yes, Deduct ${formatINRFromPaise(filteredCommissionTotalPaise)}`}
+              </button>
+              <button
+                type="button"
+                disabled={removingCommissionBusy}
+                onClick={() => setConfirmRemoveCommissionOpen(false)}
+                className="h-8 px-2.5 rounded-lg border border-amber-300 bg-white text-xs font-medium text-amber-900 cursor-pointer"
+              >
+                Cancel
+              </button>
+            </div>
+          </div>
+        )}
 
         {/* Inline 1-Click Move Slips to Correct Month Bar (Unlocked Months) */}
         {showMoveMonthBar && filteredSlips.length > 0 && (

@@ -19,6 +19,7 @@ import {
   FIRESTORE_CACHE_TTL_MS,
   getDocsSmartCached,
   handleFirestoreError,
+  invalidateFirestoreCacheKeys,
   OperationType,
 } from '../lib/firebase';
 import {
@@ -1264,6 +1265,179 @@ export async function updatePublishedSalarySlipByOwner(
   }
 
   return updated;
+}
+
+export interface RemoveCommissionSkippedSlip {
+  slipId: string;
+  employeeId: string;
+  employeeName: string;
+  monthKey: string;
+  commissionPaise: number;
+  reason: string;
+}
+
+export interface RemoveCommissionBatchResult {
+  updatedCount: number;
+  totalCommissionRemovedPaise: number;
+  skipped: RemoveCommissionSkippedSlip[];
+}
+
+/**
+ * Pure helper: prepares a rule-valid SalarySlip with `salesCommissionPaise = 0`
+ * so both `grossEarningsPaise` and `netPayablePaise` decrease by the exact commission amount.
+ * Returns `{ slip, error }` so callers can safely skip any edge-case slip whose net pay would become negative.
+ */
+export function prepareCommissionRemovedSlip(
+  slip: SalarySlip,
+  actorEmail: string,
+  nowIso: string,
+): { slip: SalarySlip | null; commissionRemovedPaise: number; error: string | null } {
+  const commissionPaise = toSafeNonNegInt(slip.salesCommissionPaise);
+  if (commissionPaise <= 0) {
+    return { slip: null, commissionRemovedPaise: 0, error: null };
+  }
+
+  const immutableSlipId = toBoundedString(slip.slipId, 128) || slip.slipId;
+  const immutableMonthKey = toBoundedString(slip.monthKey, 7) || slip.monthKey;
+  const immutableEmployeeId = toBoundedString(slip.employeeId, 128) || slip.employeeId;
+  const immutableUploadedAt = toBoundedString(slip.uploadedAt, 40) || nowIso;
+
+  const updated = buildSanitizedSalarySlipForRules(slip, {
+    slipId: immutableSlipId,
+    monthKey: immutableMonthKey,
+    employeeId: immutableEmployeeId,
+    salesCommissionPaise: 0,
+    uploadedByEmail: actorEmail,
+    uploadedAt: immutableUploadedAt,
+    updatedAt: nowIso,
+  });
+
+  if (updated.grossEarningsPaise <= 0) {
+    return {
+      slip: null,
+      commissionRemovedPaise: 0,
+      error: 'Gross earnings would become ₹0 after removing commission.',
+    };
+  }
+  if (updated.netPayablePaise < 0) {
+    return {
+      slip: null,
+      commissionRemovedPaise: 0,
+      error: 'Deductions exceed remaining Gross Salary after removing commission.',
+    };
+  }
+
+  const preflightErr = validateSalarySlipDocForRules(updated);
+  if (preflightErr) {
+    return { slip: null, commissionRemovedPaise: 0, error: preflightErr };
+  }
+
+  return { slip: updated, commissionRemovedPaise: commissionPaise, error: null };
+}
+
+/**
+ * Super Admin ONLY: Bulk-removes `salesCommissionPaise` (sets to ₹0) from all eligible
+ * filtered salary slips so Gross Earnings & Net Payable Salary drop by the exact commission amount.
+ * Preserves immutable fields, enforces Payroll Lock, writes in atomic Firestore batches,
+ * invalidates local cache, and logs an immutable audit entry.
+ */
+export async function removeCommissionFromSalarySlipsBatch(params: {
+  slips: SalarySlip[];
+  scopeLabel?: string;
+}): Promise<RemoveCommissionBatchResult> {
+  const { slips, scopeLabel } = params;
+  const eligible = slips.filter((s) => toSafeNonNegInt(s.salesCommissionPaise) > 0);
+  if (eligible.length === 0) {
+    return { updatedCount: 0, totalCommissionRemovedPaise: 0, skipped: [] };
+  }
+
+  const actor = requireActor();
+  const now = new Date().toISOString();
+
+  // Pre-check Payroll Lock for all affected months
+  const months = Array.from(new Set(eligible.map((s) => s.monthKey))).sort();
+  try {
+    const lockSnap = await getDoc(doc(db, 'portal_settings', 'payroll_locks'));
+    if (lockSnap.exists()) {
+      const lockData = lockSnap.data() as { lockedMonths?: unknown };
+      if (Array.isArray(lockData.lockedMonths)) {
+        const lockedHit = months.find((m) => lockData.lockedMonths && (lockData.lockedMonths as unknown[]).includes(m));
+        if (lockedHit) {
+          throw new Error(
+            `Month ${lockedHit} is Payroll-Locked. Unlock ${lockedHit} in Pro Insights & Loans before modifying salary slips.`,
+          );
+        }
+      }
+    }
+  } catch (lockErr) {
+    if (lockErr instanceof Error && lockErr.message.includes('Payroll-Locked')) {
+      throw lockErr;
+    }
+    // Non-blocking if lock doc transiently unavailable
+  }
+
+  const toCommit: Array<{ docData: SalarySlip; removedPaise: number }> = [];
+  const skipped: RemoveCommissionSkippedSlip[] = [];
+
+  for (const slip of eligible) {
+    const prepared = prepareCommissionRemovedSlip(slip, actor.email, now);
+    if (prepared.error || !prepared.slip) {
+      skipped.push({
+        slipId: slip.slipId,
+        employeeId: slip.employeeId,
+        employeeName: slip.employeeName,
+        monthKey: slip.monthKey,
+        commissionPaise: toSafeNonNegInt(slip.salesCommissionPaise),
+        reason: prepared.error || 'Skipped due to validation constraint.',
+      });
+      continue;
+    }
+    toCommit.push({
+      docData: prepared.slip,
+      removedPaise: prepared.commissionRemovedPaise,
+    });
+  }
+
+  let updatedCount = 0;
+  let totalCommissionRemovedPaise = 0;
+
+  for (let i = 0; i < toCommit.length; i += 150) {
+    const chunk = toCommit.slice(i, i + 150);
+    const wb = writeBatch(db);
+    for (const item of chunk) {
+      wb.set(doc(db, 'salary_slips', item.docData.slipId), item.docData);
+    }
+    try {
+      await wb.commit();
+      for (const item of chunk) {
+        updatedCount += 1;
+        totalCommissionRemovedPaise += item.removedPaise;
+      }
+    } catch (error) {
+      handleFirestoreError(error, OperationType.UPDATE, 'salary_slips');
+      throw error;
+    }
+  }
+
+  if (updatedCount > 0) {
+    invalidateFirestoreCacheKeys('salary_slips');
+    try {
+      await writeSalaryAuditLog({
+        action: 'SALARY_SLIPS_COMMISSION_REMOVED',
+        targetType: 'salary_slips',
+        targetId: months.join('_') || `COMM_REM_${Date.now()}`,
+        summary: `${actor.email} deducted Sales Commission (₹${(totalCommissionRemovedPaise / 100).toFixed(2)} total) from ${updatedCount} salary slip(s) (${scopeLabel || months.join(', ')})${skipped.length > 0 ? `; skipped ${skipped.length}` : ''}.`,
+      });
+    } catch (error) {
+      handleFirestoreError(error, OperationType.CREATE, 'audit_logs');
+    }
+  }
+
+  return {
+    updatedCount,
+    totalCommissionRemovedPaise,
+    skipped,
+  };
 }
 
 export interface BulkAddMissingEmployeesResult {

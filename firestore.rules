@@ -26,7 +26,9 @@ service cloud.firestore {
     // MAIN OWNER ONLY: Strictly the registered Owner Gmail with verified Google identity
     function isMainOwner() {
       return isSignedIn()
+        && 'email_verified' in request.auth.token
         && request.auth.token.email_verified == true
+        && 'email' in request.auth.token
         && request.auth.token.email is string
         && request.auth.token.email.lower() == 'uhvishal41@gmail.com';
     }
@@ -58,6 +60,7 @@ service cloud.firestore {
         || isActivePasswordAdmin()
         || (
           isSignedIn()
+          && 'email_verified' in request.auth.token
           && request.auth.token.email_verified == true
           && exists(/databases/$(database)/documents/admins/$(request.auth.uid))
           && isValidGoogleAdminDoc(get(/databases/$(database)/documents/admins/$(request.auth.uid)).data)
@@ -328,10 +331,12 @@ service cloud.firestore {
 
     // Dedicated strict validator for one-time verified Google self-claim of empty authUid for ACTIVE employee
     function isValidEmployeeGoogleSelfClaim(oldData, newData) {
-      return request.auth.token.email_verified == true
+      return 'email_verified' in request.auth.token
+        && request.auth.token.email_verified == true
         && oldData.status == 'ACTIVE'
         && 'linkedGoogleEmail' in oldData
         && oldData.linkedGoogleEmail != ''
+        && 'email' in request.auth.token
         && oldData.linkedGoogleEmail == request.auth.token.email
         && (!('authUid' in oldData) || oldData.authUid == '')
         && newData.employeeId == oldData.employeeId
@@ -1288,9 +1293,9 @@ service cloud.firestore {
     // 1. Admins registry (MAIN OWNER ONLY manages admins; user may get own doc; active Password Admin may update own password timestamp)
     match /admins/{adminUid} {
       allow get: if isValidId(adminUid) && (
-        isMainOwner()
-        || (isSignedIn() && request.auth.token.email_verified == true && request.auth.uid == adminUid)
-        || (isSignedIn() && request.auth.uid == adminUid)
+        (isSignedIn() && request.auth.uid == adminUid)
+        || (isSignedIn() && 'email_verified' in request.auth.token && request.auth.token.email_verified == true && request.auth.uid == adminUid)
+        || isMainOwner()
       );
       allow list: if isMainOwner();
       allow create: if isValidId(adminUid) && isMainOwner() && isValidAdminUser(incoming()) && incoming().uid == adminUid;
@@ -1370,12 +1375,12 @@ service cloud.firestore {
       allow get: if isValidId(employeeId) && (
         isSuperAdmin()
         || (isSignedIn() && existing().authUid == request.auth.uid)
-        || (isSignedIn() && request.auth.token.email_verified == true && 'linkedGoogleEmail' in existing() && existing().linkedGoogleEmail != '' && existing().linkedGoogleEmail == request.auth.token.email)
+        || (isSignedIn() && 'email_verified' in request.auth.token && request.auth.token.email_verified == true && 'linkedGoogleEmail' in existing() && existing().linkedGoogleEmail != '' && existing().linkedGoogleEmail == request.auth.token.email)
         || (isActiveBranchManager() && existing().branchId == activeBranchManagerBranchId())
       );
       allow list: if isSuperAdmin()
         || (isSignedIn() && resource.data.authUid == request.auth.uid)
-        || (isSignedIn() && request.auth.token.email_verified == true && resource.data.linkedGoogleEmail == request.auth.token.email)
+        || (isSignedIn() && 'email_verified' in request.auth.token && request.auth.token.email_verified == true && resource.data.linkedGoogleEmail == request.auth.token.email)
         || (isActiveBranchManager() && resource.data.branchId == activeBranchManagerBranchId());
       allow create: if isValidId(employeeId) && isSuperAdmin() && isValidEmployee(incoming())
         && incoming().employeeId == employeeId
@@ -1937,8 +1942,8 @@ service cloud.firestore {
     // 22. Isolated Customer Demands Role Assignments (Admin manages; signed-in user may get own assignment doc only)
     match /customer_demand_roles/{authUid} {
       allow get: if isValidId(authUid) && (
-        isSuperAdmin()
-        || (isSignedIn() && request.auth.uid == authUid)
+        (isSignedIn() && request.auth.uid == authUid)
+        || isSuperAdmin()
       );
       allow list: if isSuperAdmin();
       allow create: if isValidId(authUid)
