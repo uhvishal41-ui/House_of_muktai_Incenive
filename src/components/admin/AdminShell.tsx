@@ -1494,6 +1494,7 @@ export function AdminShell() {
                       onRefresh={async () => {
                         await Promise.all([
                           refreshVoiceScope('salary'),
+                          refreshVoiceScope('incentives'),
                           refreshVoiceScope('visibility'),
                         ]);
                       }}

@@ -8486,7 +8486,86 @@ test('103. prepareCommissionRemovedSlip deducts exact salesCommissionPaise from 
     'utf-8',
   );
   assert.ok(mgrSrc.includes('removeCommissionFromSalarySlipsBatch'), 'SalarySlipsManager must wire removeCommissionFromSalarySlipsBatch');
-  assert.ok(mgrSrc.includes('Remove Commission ('), 'SalarySlipsManager must render Remove Commission button');
+  assert.ok(mgrSrc.includes('Move Commission → Incentive ('), 'SalarySlipsManager must render Move Commission -> Incentive button');
+});
+
+// =========================================================================
+// TEST 104: Exclude Commission from Salary on Upload + Publish Separately as Monthly Incentive
+// =========================================================================
+test('104. parseSalarySheetRows excludeCommissionFromSalary keeps Salary pure and buildCommissionIncentiveDocs produces schema-valid MONTHLY Incentive + Summary docs', async () => {
+  const { parseSalarySheetRows } = await import('../src/lib/salarySlipEngine.ts');
+  const { buildCommissionIncentiveDocs } = await import('../src/services/salarySlipService.ts');
+
+  const parsed = parseSalarySheetRows(
+    [
+      {
+        rowNumber: 2,
+        cells: {
+          'EMP ID': EMPLOYEES[0].employeeId,
+          'Employee Name': EMPLOYEES[0].fullName,
+          'Basic Salary': 12000,
+          HRA: 3000,
+          'SALES COMMISION': 2500,
+          'EARN GROSS': 17500,
+          'PF Deduction': 1000,
+          'NET PAY': 16500,
+        },
+      },
+    ],
+    EMPLOYEES,
+    '2026-11',
+    { excludeCommissionFromSalary: true },
+  );
+
+  assert.equal(parsed.validRows.length, 1);
+  assert.equal(parsed.validRows[0].salesCommissionPaise, 0, 'Commission must NOT be added to Salary');
+  assert.equal(parsed.validRows[0].excludedCommissionPaise, 250000, 'Excluded commission preserved for Incentive');
+  assert.equal(parsed.validRows[0].grossEarningsPaise, 1500000, 'Gross salary excludes ₹2,500 commission');
+  assert.equal(parsed.validRows[0].netPayablePaise, 1400000, 'Net salary excludes ₹2,500 commission');
+  assert.equal(parsed.validRows[0].sheetCrossCheckWarning, '', 'Adjusted Excel cross-check has zero false warnings');
+  assert.equal(parsed.totalExcludedCommissionPaise, 250000);
+  assert.equal(parsed.excludedCommissionRowCount, 1);
+
+  const { incentiveDoc, summaryDoc } = buildCommissionIncentiveDocs({
+    item: {
+      employeeId: EMPLOYEES[0].employeeId,
+      authUid: EMPLOYEES[0].authUid || 'uid_1',
+      employeeName: EMPLOYEES[0].fullName,
+      branchId: EMPLOYEES[0].branchId,
+      branchName: EMPLOYEES[0].branchName,
+      monthKey: '2026-11',
+      commissionPaise: 250000,
+    },
+    batchId: 'COMM_INC_2026-11_TEST',
+    actorEmail: 'uhvishal41@gmail.com',
+    nowIso: '2026-12-09T12:00:00.000Z',
+    employeeVisible: true,
+  });
+
+  assert.equal(incentiveDoc.importType, 'MONTHLY');
+  assert.equal(incentiveDoc.periodStart, '2026-11-01');
+  assert.equal(incentiveDoc.periodEnd, '2026-11-30');
+  assert.equal(incentiveDoc.businessDate, '2026-11-30');
+  assert.equal(incentiveDoc.component1Label, 'Sales Commission');
+  assert.equal(incentiveDoc.component1Paise, 250000);
+  assert.equal(incentiveDoc.totalPaise, 250000);
+  assert.equal(incentiveDoc.status, 'PUBLISHED');
+  assert.equal(summaryDoc.sourceType, 'MONTHLY_RECORD');
+  assert.equal(summaryDoc.grandTotalPaise, 250000);
+  assert.equal(summaryDoc.summaryId, `${EMPLOYEES[0].employeeId}_2026-11`);
+
+  // Verify Firestore 20-lookup writeBatch cap safety, server-fresh reads, self-healing fallback, and crash-safe ordering
+  const slipSvcSrc = fs.readFileSync(
+    path.resolve(process.cwd(), 'src/services/salarySlipService.ts'),
+    'utf-8',
+  );
+  assert.ok(slipSvcSrc.includes('const MINI_BATCH_SIZE = 8;'), 'Must commit commission incentives in safe 8-op mini-batches under 20-lookup rule cap');
+  assert.ok(slipSvcSrc.includes('getDocsFromServer(q)'), 'Must pre-read live server published_incentives before superseding');
+  assert.ok(slipSvcSrc.includes('commitSingleOpWithSelfHeal'), 'Must isolate and self-heal any single failing write op');
+  assert.ok(slipSvcSrc.includes('seenSupersedeDocIds'), 'Must never supersede the same prior docId twice');
+  const publishCallIdx = slipSvcSrc.indexOf('const incRes = await publishCommissionAsMonthlyIncentivesBatch(');
+  const slipBatchIdx = slipSvcSrc.indexOf('const SLIP_MINI_BATCH = 8;');
+  assert.ok(publishCallIdx > 0 && slipBatchIdx > publishCallIdx, 'removeCommissionFromSalarySlipsBatch must publish incentives before zeroing salary_slips');
 });
 
 

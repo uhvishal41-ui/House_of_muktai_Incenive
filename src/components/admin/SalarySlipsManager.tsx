@@ -73,6 +73,7 @@ import {
   deleteSalarySlip,
   deleteSalarySlipsBatch,
   moveSalarySlipsToMonthBatch,
+  publishCommissionAsMonthlyIncentivesBatch,
   publishSalarySlipsBatch,
   removeCommissionFromSalarySlipsBatch,
 } from '../../services/salarySlipService';
@@ -126,6 +127,9 @@ export function SalarySlipsManager({
   const [editingSlip, setEditingSlip] = useState<SalarySlip | null>(null);
   const [uploadMonth, setUploadMonth] = useState<string>(getCurrentMonthKeyIST());
   const [syncMasterData, setSyncMasterData] = useState<boolean>(true);
+  const [excludeCommissionFromSalary, setExcludeCommissionFromSalary] = useState<boolean>(true);
+  const [publishExcludedCommissionAsIncentive, setPublishExcludedCommissionAsIncentive] =
+    useState<boolean>(true);
   const [fileName, setFileName] = useState<string>('');
   const [uploadedRawRows, setUploadedRawRows] = useState<RawSalaryInputRow[]>([]);
   const [sessionEmployeesMap, setSessionEmployeesMap] = useState<Record<string, Employee>>({});
@@ -229,6 +233,9 @@ export function SalarySlipsManager({
   const [bulkDeletingBusy, setBulkDeletingBusy] = useState(false);
   const [confirmRemoveCommissionOpen, setConfirmRemoveCommissionOpen] = useState(false);
   const [removingCommissionBusy, setRemovingCommissionBusy] = useState(false);
+  const [commissionActionMode, setCommissionActionMode] = useState<'MOVE_TO_INCENTIVE' | 'DEDUCT_ONLY'>(
+    'MOVE_TO_INCENTIVE',
+  );
 
   const filteredSlips = useMemo(() => {
     const q = search.trim().toLowerCase();
@@ -302,10 +309,29 @@ export function SalarySlipsManager({
     [parseSummary, salarySlips],
   );
 
+  const parseWithCurrentOptions = (
+    rawRows: RawSalaryInputRow[],
+    emps: Employee[],
+    monthKey: string,
+    excludeComm: boolean = excludeCommissionFromSalary,
+  ) =>
+    parseSalarySheetRows(rawRows, emps, monthKey, {
+      excludeCommissionFromSalary: excludeComm,
+    });
+
+  const handleToggleExcludeCommission = (nextExclude: boolean) => {
+    setExcludeCommissionFromSalary(nextExclude);
+    if (uploadedRawRows.length > 0) {
+      setParseSummary(
+        parseWithCurrentOptions(uploadedRawRows, effectiveEmployees, uploadMonth, nextExclude),
+      );
+    }
+  };
+
   const handleUploadMonthChange = (nextMonth: string) => {
     setUploadMonth(nextMonth);
     if (uploadedRawRows.length > 0 && /^\d{4}-\d{2}$/.test(nextMonth)) {
-      setParseSummary(parseSalarySheetRows(uploadedRawRows, effectiveEmployees, nextMonth));
+      setParseSummary(parseWithCurrentOptions(uploadedRawRows, effectiveEmployees, nextMonth));
     }
   };
 
@@ -346,7 +372,7 @@ export function SalarySlipsManager({
       setUploadMonth(targetMonth);
       setFileName('WORKING_NOV_2026.csv');
       setUploadedRawRows(rawRows);
-      const summary = parseSalarySheetRows(rawRows, effectiveEmployees, targetMonth);
+      const summary = parseWithCurrentOptions(rawRows, effectiveEmployees, targetMonth);
       setParseSummary(summary);
       setFeedback({
         type: 'ok',
@@ -457,7 +483,7 @@ export function SalarySlipsManager({
         const text = await file.text();
         const rawRows = extractRawSalaryRowsFromCsv(text);
         setUploadedRawRows(rawRows);
-        setParseSummary(parseSalarySheetRows(rawRows, effectiveEmployees, uploadMonth));
+        setParseSummary(parseWithCurrentOptions(rawRows, effectiveEmployees, uploadMonth));
       } else if (lower.endsWith('.xls')) {
         throw new Error(
           'Legacy Excel 97–2003 (.xls) files are not supported. Please open the sheet in Excel and Save As .xlsx or .csv, then upload again.',
@@ -530,7 +556,7 @@ export function SalarySlipsManager({
         });
 
         setUploadedRawRows(rawRows);
-        setParseSummary(parseSalarySheetRows(rawRows, effectiveEmployees, uploadMonth));
+        setParseSummary(parseWithCurrentOptions(rawRows, effectiveEmployees, uploadMonth));
       } else {
         throw new Error('Please upload a .xlsx or .csv salary register file.');
       }
@@ -574,7 +600,7 @@ export function SalarySlipsManager({
       targetEmployeeId,
     );
     setUploadedRawRows(nextRawRows);
-    setParseSummary(parseSalarySheetRows(nextRawRows, nextEmployees, uploadMonth));
+    setParseSummary(parseWithCurrentOptions(nextRawRows, nextEmployees, uploadMonth));
     setActiveMissingAction(null);
     setFeedback({ type: 'ok', text: message });
     if (savedEmployee) {
@@ -622,7 +648,7 @@ export function SalarySlipsManager({
       }
 
       let mergedEmployees = Array.from(mergedById.values());
-      let reparsed = parseSalarySheetRows(nextRawRows, mergedEmployees, uploadMonth);
+      let reparsed = parseWithCurrentOptions(nextRawRows, mergedEmployees, uploadMonth);
 
       let syncedCount = 0;
       let syncFailedCount = 0;
@@ -644,7 +670,7 @@ export function SalarySlipsManager({
             nextSessionMap[key] = emp;
           }
           mergedEmployees = Array.from(mergedById.values());
-          reparsed = parseSalarySheetRows(nextRawRows, mergedEmployees, uploadMonth);
+          reparsed = parseWithCurrentOptions(nextRawRows, mergedEmployees, uploadMonth);
         }
       }
 
@@ -751,7 +777,7 @@ export function SalarySlipsManager({
 
       const mergedEmployees = Array.from(mergedById.values());
       setSessionEmployeesMap(nextSessionMap);
-      setParseSummary(parseSalarySheetRows(uploadedRawRows, mergedEmployees, uploadMonth));
+      setParseSummary(parseWithCurrentOptions(uploadedRawRows, mergedEmployees, uploadMonth));
 
       if (syncRes.updatedCount > 0) {
         const failSuffix =
@@ -864,6 +890,41 @@ export function SalarySlipsManager({
         syncParts.push(`Top-3 leaderboards refreshed for ${res.leaderboardsRefreshedMonths} month(s)`);
       }
 
+      if (
+        excludeCommissionFromSalary &&
+        publishExcludedCommissionAsIncentive &&
+        parseSummary.excludedCommissionRowCount > 0
+      ) {
+        const empById = new Map<string, Employee>();
+        for (const emp of effectiveEmployees) {
+          empById.set(emp.employeeId.trim().toUpperCase(), emp);
+        }
+        const commItems = parseSummary.validRows
+          .filter((r) => r.excludedCommissionPaise > 0)
+          .map((r) => {
+            const emp = empById.get(r.employeeId.trim().toUpperCase()) || r.matchedEmployee;
+            return {
+              employeeId: r.employeeId,
+              authUid: emp?.authUid || '',
+              employeeName: emp?.fullName || r.employeeName,
+              branchId: emp?.branchId || r.branchId,
+              branchName: emp?.branchName || r.branchName,
+              monthKey: r.monthKey,
+              commissionPaise: r.excludedCommissionPaise,
+            };
+          });
+        if (commItems.length > 0) {
+          const incRes = await publishCommissionAsMonthlyIncentivesBatch({
+            items: commItems,
+            visibilitySettings,
+            scopeLabel: formatMonthLabel(uploadMonth),
+          });
+          syncParts.push(
+            `${formatINRFromPaise(incRes.totalIncentivePaise)} Commission published separately as Incentive for ${incRes.publishedCount} employee(s)`,
+          );
+        }
+      }
+
       setUploadedRawRows([]);
       setParseSummary(null);
       setActiveMissingAction(null);
@@ -943,9 +1004,12 @@ export function SalarySlipsManager({
         filterBranch === 'ALL'
           ? 'All Branches'
           : branches.find((b) => b.branchId === filterBranch)?.branchName || filterBranch;
+      const moveToIncentives = commissionActionMode === 'MOVE_TO_INCENTIVE';
       const res = await removeCommissionFromSalarySlipsBatch({
         slips: filteredSlipsWithCommission,
         scopeLabel: `${monthDesc} (${branchDesc})`,
+        moveToIncentives,
+        visibilitySettings,
       });
       setConfirmRemoveCommissionOpen(false);
       if (res.updatedCount === 0 && res.skipped.length > 0) {
@@ -954,20 +1018,24 @@ export function SalarySlipsManager({
           text: `Could not deduct commission for ${res.skipped.length} slip(s) because remaining salary would become negative (e.g. ${res.skipped[0].employeeName}: ${res.skipped[0].reason}).`,
         });
       } else {
+        const incNote =
+          moveToIncentives && res.incentivesPublishedCount > 0
+            ? ` and published as Monthly Incentive for ${res.incentivesPublishedCount} employee(s)${res.supersededPreviousIncentivesCount > 0 ? ` (replaced ${res.supersededPreviousIncentivesCount} prior record(s) to prevent double-counting)` : ''}`
+            : '';
         const skippedNote =
           res.skipped.length > 0
             ? ` (${res.skipped.length} slip(s) skipped to avoid negative Net Salary: ${res.skipped.slice(0, 3).map((s) => s.employeeName).join(', ')}).`
             : '.';
         setFeedback({
           type: 'ok',
-          text: `Deducted ${formatINRFromPaise(res.totalCommissionRemovedPaise)} total Commission from ${res.updatedCount} salary slip(s) for ${monthDesc}. Gross & Net Salary updated${skippedNote}`,
+          text: `Deducted ${formatINRFromPaise(res.totalCommissionRemovedPaise)} total Commission from ${res.updatedCount} salary slip(s) for ${monthDesc}${incNote}${skippedNote}`,
         });
         await onRefresh();
       }
     } catch (err) {
       setFeedback({
         type: 'err',
-        text: err instanceof Error ? err.message : 'Unable to remove commission from salary slips.',
+        text: err instanceof Error ? err.message : 'Unable to update commission on salary slips.',
       });
     } finally {
       setRemovingCommissionBusy(false);
@@ -1168,7 +1236,7 @@ export function SalarySlipsManager({
               </label>
             </div>
 
-            <div className="md:col-span-4">
+            <div className="md:col-span-4 space-y-2">
               <label className="flex items-start gap-2.5 p-2.5 rounded-lg bg-slate-50 border border-slate-200/80 cursor-pointer">
                 <input
                   type="checkbox"
@@ -1179,6 +1247,20 @@ export function SalarySlipsManager({
                 <span className="text-[11px] leading-snug text-slate-700">
                   <strong className="text-[#0F1F3D]">Auto-Sync Employee Master:</strong> Update
                   Department, Designation, DOJ &amp; Bank/Statutory details automatically.
+                </span>
+              </label>
+
+              <label className="flex items-start gap-2.5 p-2.5 rounded-lg bg-amber-50/70 border border-amber-200/90 cursor-pointer">
+                <input
+                  type="checkbox"
+                  checked={excludeCommissionFromSalary}
+                  onChange={(e) => handleToggleExcludeCommission(e.target.checked)}
+                  className="mt-0.5 rounded border-amber-400 text-amber-700 focus:ring-amber-600"
+                />
+                <span className="text-[11px] leading-snug text-amber-950">
+                  <strong className="text-amber-950">Exclude Commission from Salary:</strong> Do not
+                  add Sales Commission into Salary Slip — keep Salary pure &amp; show Commission
+                  separately as Incentive.
                 </span>
               </label>
             </div>
@@ -1297,6 +1379,33 @@ export function SalarySlipsManager({
                     <strong>Payroll Frozen:</strong> {formatMonthLabel(uploadMonth)} is locked by the Main Owner.
                     Publishing or deleting slips for this month is blocked until unlocked in <strong>Pro Insights &amp; Loans</strong>.
                   </span>
+                </div>
+              )}
+
+              {/* Commission Excluded from Salary -> Separate Incentive Banner */}
+              {excludeCommissionFromSalary && parseSummary.excludedCommissionRowCount > 0 && (
+                <div className="p-3.5 rounded-xl bg-amber-50 border border-amber-300 text-xs text-amber-950 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+                  <div className="flex items-start gap-2">
+                    <Sparkles className="w-4 h-4 text-amber-700 shrink-0 mt-0.5" />
+                    <div>
+                      <strong className="font-semibold">
+                        Commission Excluded from Salary ({formatINRFromPaise(parseSummary.totalExcludedCommissionPaise)} across{' '}
+                        {parseSummary.excludedCommissionRowCount} employee(s)):
+                      </strong>{' '}
+                      Salary slips will NOT include Sales Commission (pure fixed salary only).
+                    </div>
+                  </div>
+                  <label className="inline-flex items-center gap-2 shrink-0 bg-white px-3 py-1.5 rounded-lg border border-amber-300 cursor-pointer">
+                    <input
+                      type="checkbox"
+                      checked={publishExcludedCommissionAsIncentive}
+                      onChange={(e) => setPublishExcludedCommissionAsIncentive(e.target.checked)}
+                      className="rounded border-amber-400 text-amber-700 focus:ring-amber-600"
+                    />
+                    <span className="text-[11px] font-semibold text-amber-950 whitespace-nowrap">
+                      Publish as Monthly Incentive on Save
+                    </span>
+                  </label>
                 </div>
               )}
 
@@ -1768,10 +1877,10 @@ export function SalarySlipsManager({
                 setConfirmRemoveCommissionOpen((v) => !v);
               }}
               className="h-9 px-3 rounded-lg border border-amber-300 bg-amber-50 hover:bg-amber-100 text-amber-950 text-xs font-semibold inline-flex items-center gap-1.5 whitespace-nowrap cursor-pointer disabled:opacity-50"
-              title="Deduct Sales Commission (set to ₹0) from all filtered salary slips so Gross & Net Salary decrease by the Commission amount"
+              title="Remove Sales Commission from Salary Slips and show it separately as Monthly Incentive"
             >
               <MinusCircle className="w-3.5 h-3.5 text-amber-700" />
-              <span>Remove Commission ({filteredSlipsWithCommission.length})</span>
+              <span>Move Commission → Incentive ({filteredSlipsWithCommission.length})</span>
             </button>
 
             <button
@@ -1811,49 +1920,83 @@ export function SalarySlipsManager({
           </div>
         </div>
 
-        {/* Inline 1-Click Remove Commission Confirmation Bar */}
+        {/* Inline 1-Click Move Commission -> Incentive / Deduct Commission Confirmation Bar */}
         {confirmRemoveCommissionOpen && filteredSlipsWithCommission.length > 0 && (
-          <div className="px-4 py-3 bg-amber-50 border-b border-amber-200 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
-            <div className="text-xs text-amber-950">
-              <p className="font-bold flex items-center gap-1.5">
-                <MinusCircle className="w-4 h-4 text-amber-700" />
-                Deduct Sales Commission ({formatINRFromPaise(filteredCommissionTotalPaise)}) from{' '}
-                {filteredSlipsWithCommission.length} Salary Slip(s)?
-              </p>
-              <p className="text-[11px] text-amber-900 mt-0.5">
-                Filter selected:{' '}
-                <strong>
-                  {filterMonth === 'ALL' ? 'All Months' : formatMonthLabel(filterMonth)}
-                </strong>{' '}
-                ·{' '}
-                <strong>
-                  {filterBranch === 'ALL'
-                    ? 'All 12 Branches'
-                    : branches.find((b) => b.branchId === filterBranch)?.branchName || filterBranch}
-                </strong>
-                . This sets <strong>Sales Commission = ₹0</strong> and reduces each employee&apos;s{' '}
-                <strong>Gross Earnings</strong> and <strong>Net Salary</strong> (including PDF payslips) by their exact Commission amount.
-              </p>
+          <div className="px-4 py-3.5 bg-amber-50 border-b border-amber-200 space-y-2.5">
+            <div className="flex flex-col sm:flex-row sm:items-start justify-between gap-3">
+              <div className="text-xs text-amber-950 space-y-1">
+                <p className="font-bold flex items-center gap-1.5">
+                  <MinusCircle className="w-4 h-4 text-amber-700" />
+                  Move Sales Commission ({formatINRFromPaise(filteredCommissionTotalPaise)}) Out of
+                  Salary for {filteredSlipsWithCommission.length} Employee(s)
+                </p>
+                <p className="text-[11px] text-amber-900">
+                  Filter selected:{' '}
+                  <strong>
+                    {filterMonth === 'ALL' ? 'All Months' : formatMonthLabel(filterMonth)}
+                  </strong>{' '}
+                  ·{' '}
+                  <strong>
+                    {filterBranch === 'ALL'
+                      ? 'All 12 Branches'
+                      : branches.find((b) => b.branchId === filterBranch)?.branchName ||
+                        filterBranch}
+                  </strong>
+                  . Sets <strong>Sales Commission = ₹0</strong> on Salary Slips so Salary &amp; PDF
+                  Payslips never include Commission.
+                </p>
+              </div>
+              <div className="flex items-center gap-2 shrink-0">
+                <button
+                  type="button"
+                  disabled={removingCommissionBusy}
+                  onClick={() => void handleRemoveCommissionFromFilteredSlips()}
+                  className="h-8 px-3 rounded-lg bg-amber-700 hover:bg-amber-800 text-white text-xs font-semibold cursor-pointer disabled:opacity-50 whitespace-nowrap"
+                >
+                  {removingCommissionBusy
+                    ? 'Updating...'
+                    : commissionActionMode === 'MOVE_TO_INCENTIVE'
+                      ? `Move ${formatINRFromPaise(filteredCommissionTotalPaise)} to Incentive`
+                      : `Only Deduct ${formatINRFromPaise(filteredCommissionTotalPaise)} from Salary`}
+                </button>
+                <button
+                  type="button"
+                  disabled={removingCommissionBusy}
+                  onClick={() => setConfirmRemoveCommissionOpen(false)}
+                  className="h-8 px-2.5 rounded-lg border border-amber-300 bg-white text-xs font-medium text-amber-900 cursor-pointer"
+                >
+                  Cancel
+                </button>
+              </div>
             </div>
-            <div className="flex items-center gap-2 shrink-0">
-              <button
-                type="button"
-                disabled={removingCommissionBusy}
-                onClick={() => void handleRemoveCommissionFromFilteredSlips()}
-                className="h-8 px-3 rounded-lg bg-amber-700 hover:bg-amber-800 text-white text-xs font-semibold cursor-pointer disabled:opacity-50"
-              >
-                {removingCommissionBusy
-                  ? 'Updating Slips...'
-                  : `Yes, Deduct ${formatINRFromPaise(filteredCommissionTotalPaise)}`}
-              </button>
-              <button
-                type="button"
-                disabled={removingCommissionBusy}
-                onClick={() => setConfirmRemoveCommissionOpen(false)}
-                className="h-8 px-2.5 rounded-lg border border-amber-300 bg-white text-xs font-medium text-amber-900 cursor-pointer"
-              >
-                Cancel
-              </button>
+
+            <div className="flex flex-wrap gap-3 text-[11px] text-amber-950 pt-1">
+              <label className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg bg-white border border-amber-300 cursor-pointer">
+                <input
+                  type="radio"
+                  name="commission-action-mode"
+                  checked={commissionActionMode === 'MOVE_TO_INCENTIVE'}
+                  onChange={() => setCommissionActionMode('MOVE_TO_INCENTIVE')}
+                  className="text-amber-700 focus:ring-amber-600"
+                />
+                <span>
+                  <strong>Deduct from Salary + Show as Incentive</strong> (replaces prior month
+                  incentive for these staff — zero double-counting)
+                </span>
+              </label>
+              <label className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg bg-white border border-amber-200 cursor-pointer">
+                <input
+                  type="radio"
+                  name="commission-action-mode"
+                  checked={commissionActionMode === 'DEDUCT_ONLY'}
+                  onChange={() => setCommissionActionMode('DEDUCT_ONLY')}
+                  className="text-amber-700 focus:ring-amber-600"
+                />
+                <span>
+                  <strong>Only Deduct from Salary</strong> (keep already-uploaded daily Incentives
+                  as-is)
+                </span>
+              </label>
             </div>
           </div>
         )}

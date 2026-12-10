@@ -3,11 +3,14 @@ import {
   deleteDoc,
   doc,
   getDoc,
+  getDocFromServer,
   getDocs,
+  getDocsFromServer,
   limit,
   onSnapshot,
   query,
   setDoc,
+  updateDoc,
   where,
   writeBatch,
   type QueryConstraint,
@@ -23,6 +26,7 @@ import {
   OperationType,
 } from '../lib/firebase';
 import {
+  isMonthVisibleToEmployees,
   isSalarySlipMonthVisibleToEmployees,
   resolveCanonicalDepartment,
 } from '../lib/departmentLeaderboardEngine';
@@ -42,6 +46,7 @@ import type {
   Branch,
   DepartmentId,
   Employee,
+  MonthlySummary,
   PortalVisibilitySettings,
   PublishedIncentive,
   SalarySlip,
@@ -1279,7 +1284,446 @@ export interface RemoveCommissionSkippedSlip {
 export interface RemoveCommissionBatchResult {
   updatedCount: number;
   totalCommissionRemovedPaise: number;
+  incentivesPublishedCount: number;
+  supersededPreviousIncentivesCount: number;
   skipped: RemoveCommissionSkippedSlip[];
+}
+
+export interface CommissionToIncentiveItem {
+  employeeId: string;
+  authUid: string;
+  employeeName: string;
+  branchId: string;
+  branchName: string;
+  monthKey: string;
+  commissionPaise: number;
+}
+
+export interface PublishCommissionIncentivesResult {
+  publishedCount: number;
+  supersededCount: number;
+  totalIncentivePaise: number;
+}
+
+function getMonthDateBounds(monthKey: string): { periodStart: string; periodEnd: string } {
+  const m = monthKey.match(/^(\d{4})-(\d{2})$/);
+  if (!m) {
+    return { periodStart: '2026-01-01', periodEnd: '2026-01-31' };
+  }
+  const year = Number(m[1]);
+  const month = Number(m[2]);
+  const lastDay = new Date(year, month, 0).getDate();
+  return {
+    periodStart: `${m[1]}-${m[2]}-01`,
+    periodEnd: `${m[1]}-${m[2]}-${String(lastDay).padStart(2, '0')}`,
+  };
+}
+
+/**
+ * Pure helper: constructs rule-valid `PublishedIncentive` (`importType: 'MONTHLY'`) and
+ * `MonthlySummary` (`sourceType: 'MONTHLY_RECORD'`) documents from an employee's Commission amount.
+ */
+export function buildCommissionIncentiveDocs(params: {
+  item: CommissionToIncentiveItem;
+  batchId: string;
+  actorEmail: string;
+  nowIso: string;
+  employeeVisible: boolean;
+  existingRecord?: PublishedIncentive | null;
+}): { incentiveDoc: PublishedIncentive; summaryDoc: MonthlySummary } {
+  const { item, batchId, actorEmail, nowIso, employeeVisible, existingRecord } = params;
+  const cleanEmpId = toBoundedString(item.employeeId, 128).replace(/[^a-zA-Z0-9_-]/g, '_');
+  const cleanBranchId = toBoundedString(item.branchId, 128).replace(/[^a-zA-Z0-9_-]/g, '_') || 'HO';
+  const amountPaise = toSafeNonNegInt(item.commissionPaise);
+  const { periodStart, periodEnd } = getMonthDateBounds(item.monthKey);
+  const baseRecordId = `MONTHLY_${item.monthKey}__${cleanEmpId}__COMM`.slice(0, 128);
+
+  // If the base recordId was previously SUPERSEDED, allocate a fresh recordId so create rule runs cleanly
+  const isReusablePublished =
+    existingRecord &&
+    existingRecord.recordId === baseRecordId &&
+    existingRecord.status === 'PUBLISHED' &&
+    existingRecord.businessDate === periodEnd &&
+    existingRecord.employeeId === cleanEmpId;
+
+  const recordId =
+    existingRecord && existingRecord.recordId === baseRecordId && !isReusablePublished
+      ? `${baseRecordId}_${Date.now().toString(36).slice(-4)}`.slice(0, 128)
+      : baseRecordId;
+  const nextVersion = isReusablePublished ? (existingRecord.version || 1) + 1 : 1;
+
+  const incentiveDoc: PublishedIncentive = {
+    recordId,
+    importType: 'MONTHLY',
+    periodStart,
+    periodEnd,
+    businessDate: periodEnd,
+    monthKey: item.monthKey,
+    employeeId: cleanEmpId,
+    authUid: toBoundedString(item.authUid, 128),
+    employeeName: toBoundedString(item.employeeName, 120) || cleanEmpId,
+    branchId: cleanBranchId,
+    branchName: toBoundedString(item.branchName, 120) || cleanBranchId,
+    component1Label: 'Sales Commission',
+    component2Label: 'Bonus / Other',
+    component3Label: 'Adjustments',
+    component1Paise: amountPaise,
+    component2Paise: 0,
+    component3Paise: 0,
+    totalPaise: amountPaise,
+    status: 'PUBLISHED',
+    version: nextVersion,
+    batchId: toBoundedString(batchId, 64),
+    employeeVisible: Boolean(employeeVisible),
+    publishedAt: toBoundedString(nowIso, 40),
+    publishedByEmail: toBoundedString(actorEmail, 180),
+  };
+
+  const summaryDoc: MonthlySummary = {
+    summaryId: `${cleanEmpId}_${item.monthKey}`.slice(0, 128),
+    employeeId: cleanEmpId,
+    authUid: toBoundedString(item.authUid, 128),
+    employeeName: toBoundedString(item.employeeName, 120) || cleanEmpId,
+    branchId: cleanBranchId,
+    branchName: toBoundedString(item.branchName, 120) || cleanBranchId,
+    monthKey: item.monthKey,
+    sourceType: 'MONTHLY_RECORD',
+    component1TotalPaise: amountPaise,
+    component2TotalPaise: 0,
+    component3TotalPaise: 0,
+    grandTotalPaise: amountPaise,
+    publishedDaysCount: 1,
+    employeeVisible: Boolean(employeeVisible),
+    updatedAt: toBoundedString(nowIso, 40),
+  };
+
+  return { incentiveDoc, summaryDoc };
+}
+
+/**
+ * Super Admin ONLY: Publishes Salary Sheet Commission amounts as Monthly Incentive records
+ * (`published_incentives` + `monthly_summaries`) so employees see Commission separately as Incentive
+ * rather than inside Salary. Automatically supersedes any prior PUBLISHED records for those same
+ * employees in the same month to guarantee zero double-counting.
+ */
+export async function publishCommissionAsMonthlyIncentivesBatch(params: {
+  items: CommissionToIncentiveItem[];
+  visibilitySettings?: PortalVisibilitySettings | null;
+  scopeLabel?: string;
+}): Promise<PublishCommissionIncentivesResult> {
+  // Deduplicate by (cleanEmpId, monthKey) so no employee/month is ever written or superseded twice
+  const dedupedMap = new Map<string, CommissionToIncentiveItem>();
+  for (const rawItem of params.items) {
+    const commissionPaise = toSafeNonNegInt(rawItem.commissionPaise);
+    if (commissionPaise <= 0) continue;
+    const cleanEmpId = toBoundedString(rawItem.employeeId, 128).replace(/[^a-zA-Z0-9_-]/g, '_');
+    const monthKey = toBoundedString(rawItem.monthKey, 7);
+    if (!cleanEmpId || !VALID_MONTH_KEY_RE.test(monthKey)) continue;
+    const key = `${cleanEmpId.toUpperCase()}__${monthKey}`;
+    const existing = dedupedMap.get(key);
+    if (existing) {
+      dedupedMap.set(key, {
+        ...existing,
+        commissionPaise: existing.commissionPaise + commissionPaise,
+      });
+    } else {
+      dedupedMap.set(key, {
+        ...rawItem,
+        employeeId: cleanEmpId,
+        monthKey,
+        commissionPaise,
+      });
+    }
+  }
+
+  const eligible = Array.from(dedupedMap.values());
+  if (eligible.length === 0) {
+    return { publishedCount: 0, supersededCount: 0, totalIncentivePaise: 0 };
+  }
+
+  const actor = requireActor();
+  const now = new Date().toISOString();
+  const months = Array.from(new Set(eligible.map((it) => it.monthKey))).sort();
+  const batchId = `COMM_INC_${months[0] || 'MONTH'}_${Date.now()}`
+    .replace(/[^a-zA-Z0-9_-]/g, '_')
+    .slice(0, 64);
+
+  // Pre-check Payroll Lock for affected months
+  try {
+    const lockSnap = await getDoc(doc(db, 'portal_settings', 'payroll_locks'));
+    if (lockSnap.exists()) {
+      const lockData = lockSnap.data() as { lockedMonths?: unknown };
+      if (Array.isArray(lockData.lockedMonths)) {
+        const lockedHit = months.find((m) => (lockData.lockedMonths as unknown[]).includes(m));
+        if (lockedHit) {
+          throw new Error(
+            `Month ${lockedHit} is Payroll-Locked. Unlock ${lockedHit} in Pro Insights & Loans before publishing incentives.`,
+          );
+        }
+      }
+    }
+  } catch (lockErr) {
+    if (lockErr instanceof Error && lockErr.message.includes('Payroll-Locked')) {
+      throw lockErr;
+    }
+  }
+
+  // Load fresh server-side published_incentives for affected months to supersede prior entries accurately
+  const existingByEmpMonth = new Map<string, Array<{ docId: string; rec: PublishedIncentive }>>();
+  const existingByRecordId = new Map<string, PublishedIncentive>();
+  for (const monthKey of months) {
+    try {
+      const q = query(collection(db, 'published_incentives'), where('monthKey', '==', monthKey));
+      let snap;
+      try {
+        snap = await getDocsFromServer(q);
+      } catch {
+        snap = await getDocs(q);
+      }
+      for (const d of snap.docs) {
+        const rec = d.data() as PublishedIncentive;
+        const docId = d.id;
+        existingByRecordId.set(docId, rec);
+        if (rec.recordId && rec.recordId !== docId) {
+          existingByRecordId.set(rec.recordId, rec);
+        }
+        if (rec.status === 'PUBLISHED' && typeof rec.employeeId === 'string') {
+          const k = `${rec.employeeId.trim().toUpperCase()}__${rec.monthKey}`;
+          const list = existingByEmpMonth.get(k) || [];
+          list.push({ docId, rec });
+          existingByEmpMonth.set(k, list);
+        }
+      }
+    } catch {
+      // Non-fatal: per-op self-healing below still re-reads live docs if any conflict occurs
+    }
+  }
+
+  type SupersedeOp = {
+    kind: 'supersede';
+    docId: string;
+    supersededByRecordId: string;
+  };
+  type SetIncentiveOp = {
+    kind: 'set_incentive';
+    docData: PublishedIncentive;
+  };
+  type SetSummaryOp = {
+    kind: 'set_summary';
+    docData: MonthlySummary;
+  };
+  type WriteOp = SupersedeOp | SetIncentiveOp | SetSummaryOp;
+
+  const ops: WriteOp[] = [];
+  const seenSupersedeDocIds = new Set<string>();
+  let publishedCount = 0;
+  let supersededCount = 0;
+  let totalIncentivePaise = 0;
+
+  for (const item of eligible) {
+    const cleanEmpId = toBoundedString(item.employeeId, 128).replace(/[^a-zA-Z0-9_-]/g, '_');
+    const baseRecordId = `MONTHLY_${item.monthKey}__${cleanEmpId}__COMM`.slice(0, 128);
+    const existingSameId = existingByRecordId.get(baseRecordId) || null;
+    const empVisible = isMonthVisibleToEmployees(item.monthKey, params.visibilitySettings);
+
+    const { incentiveDoc, summaryDoc } = buildCommissionIncentiveDocs({
+      item,
+      batchId,
+      actorEmail: actor.email,
+      nowIso: now,
+      employeeVisible: empVisible,
+      existingRecord: existingSameId,
+    });
+
+    // Supersede any OTHER active PUBLISHED records for this employee in this month
+    const priorKey = `${cleanEmpId.toUpperCase()}__${item.monthKey}`;
+    const priorList = existingByEmpMonth.get(priorKey) || [];
+    for (const prior of priorList) {
+      if (prior.docId !== incentiveDoc.recordId && !seenSupersedeDocIds.has(prior.docId)) {
+        seenSupersedeDocIds.add(prior.docId);
+        ops.push({
+          kind: 'supersede',
+          docId: prior.docId,
+          supersededByRecordId: incentiveDoc.recordId,
+        });
+        supersededCount += 1;
+      }
+    }
+
+    ops.push({ kind: 'set_incentive', docData: incentiveDoc });
+    ops.push({ kind: 'set_summary', docData: summaryDoc });
+    publishedCount += 1;
+    totalIncentivePaise += incentiveDoc.totalPaise;
+  }
+
+  // Self-healing fallback for a single op when a mini-batch fails (e.g., 20-lookup rule cap, stale doc state, or immutable mismatch)
+  const commitSingleOpWithSelfHeal = async (op: WriteOp): Promise<void> => {
+    if (op.kind === 'supersede') {
+      const ref = doc(db, 'published_incentives', op.docId);
+      try {
+        let liveSnap;
+        try {
+          liveSnap = await getDocFromServer(ref);
+        } catch {
+          liveSnap = await getDoc(ref);
+        }
+        if (!liveSnap.exists()) return;
+        const liveData = liveSnap.data() as Partial<PublishedIncentive>;
+        if (liveData.status !== 'PUBLISHED') {
+          // Already SUPERSEDED on server — skip cleanly without triggering rules denial
+          return;
+        }
+        await updateDoc(ref, {
+          status: 'SUPERSEDED',
+          supersededByBatchId: batchId,
+          supersededByRecordId: op.supersededByRecordId,
+          supersededAt: now,
+          supersededReason: 'Replaced by Salary Sheet Commission shown as Incentive',
+        });
+      } catch (err) {
+        const detail = `Failed to supersede prior incentive record ${op.docId}: ${err instanceof Error ? err.message : String(err)}`;
+        console.error(detail, err);
+        handleFirestoreError(new Error(detail), OperationType.UPDATE, `published_incentives/${op.docId}`);
+      }
+      return;
+    }
+
+    if (op.kind === 'set_incentive') {
+      let payload = op.docData;
+      const ref = doc(db, 'published_incentives', payload.recordId);
+      try {
+        let liveSnap;
+        try {
+          liveSnap = await getDocFromServer(ref);
+        } catch {
+          liveSnap = await getDoc(ref);
+        }
+        if (liveSnap.exists()) {
+          const live = liveSnap.data() as Partial<PublishedIncentive>;
+          const canUpdateInPlace =
+            live.status === 'PUBLISHED' &&
+            live.recordId === payload.recordId &&
+            live.businessDate === payload.businessDate &&
+            live.employeeId === payload.employeeId &&
+            (!live.importType || live.importType === payload.importType) &&
+            (!live.periodStart || live.periodStart === payload.periodStart) &&
+            (!live.periodEnd || live.periodEnd === payload.periodEnd);
+
+          if (canUpdateInPlace) {
+            payload = {
+              ...payload,
+              version: Math.max(Number(live.version || 1) + 1, payload.version),
+            };
+            await setDoc(ref, payload);
+            return;
+          }
+
+          // Existing doc is SUPERSEDED or has different immutable metadata — mint a fresh unique recordId
+          const suffix = `${Date.now().toString(36).slice(-5)}${Math.floor(Math.random() * 90 + 10)}`;
+          const freshRecordId = `${payload.recordId.slice(0, 118)}_${suffix}`.slice(0, 128);
+          payload = {
+            ...payload,
+            recordId: freshRecordId,
+            version: 1,
+          };
+          await setDoc(doc(db, 'published_incentives', freshRecordId), payload);
+          return;
+        }
+        await setDoc(ref, payload);
+      } catch (err) {
+        const detail = `Failed to publish commission incentive for ${payload.employeeName} (Emp ID: ${payload.employeeId}, Branch: ${payload.branchId}, Month: ${payload.monthKey}, Record: ${payload.recordId}, TotalPaise: ${payload.totalPaise}): ${err instanceof Error ? err.message : String(err)}`;
+        console.error(detail, err, payload);
+        handleFirestoreError(new Error(detail), OperationType.WRITE, `published_incentives/${payload.recordId}`);
+      }
+      return;
+    }
+
+    // set_summary
+    let summaryPayload = op.docData;
+    const ref = doc(db, 'monthly_summaries', summaryPayload.summaryId);
+    try {
+      let liveSnap;
+      try {
+        liveSnap = await getDocFromServer(ref);
+      } catch {
+        liveSnap = await getDoc(ref);
+      }
+      if (liveSnap.exists()) {
+        const live = liveSnap.data() as Partial<MonthlySummary>;
+        summaryPayload = {
+          ...summaryPayload,
+          summaryId: (typeof live.summaryId === 'string' && live.summaryId) || summaryPayload.summaryId,
+          employeeId: (typeof live.employeeId === 'string' && live.employeeId) || summaryPayload.employeeId,
+          monthKey: (typeof live.monthKey === 'string' && live.monthKey) || summaryPayload.monthKey,
+        };
+      }
+      await setDoc(ref, summaryPayload);
+    } catch (err) {
+      const detail = `Failed to update monthly incentive summary for ${summaryPayload.employeeName} (Summary ID: ${summaryPayload.summaryId}, Emp ID: ${summaryPayload.employeeId}, Branch: ${summaryPayload.branchId}, Month: ${summaryPayload.monthKey}): ${err instanceof Error ? err.message : String(err)}`;
+      console.error(detail, err, summaryPayload);
+      handleFirestoreError(new Error(detail), OperationType.WRITE, `monthly_summaries/${summaryPayload.summaryId}`);
+    }
+  };
+
+  // Commit in safe 8-op mini-batches (strictly under Firestore's 20-lookup writeBatch security-rule cap
+  // when isMonthPayrollLocked runs exists() + get() per doc), running up to 4 mini-batches concurrently
+  // with automatic per-doc self-healing fallback if any mini-batch rejects.
+  const MINI_BATCH_SIZE = 8;
+  const CONCURRENT_BATCHES = 4;
+  const chunks: WriteOp[][] = [];
+  for (let i = 0; i < ops.length; i += MINI_BATCH_SIZE) {
+    chunks.push(ops.slice(i, i + MINI_BATCH_SIZE));
+  }
+
+  for (let c = 0; c < chunks.length; c += CONCURRENT_BATCHES) {
+    const wave = chunks.slice(c, c + CONCURRENT_BATCHES);
+    await Promise.all(
+      wave.map(async (chunk) => {
+        const wb = writeBatch(db);
+        for (const op of chunk) {
+          if (op.kind === 'supersede') {
+            wb.update(doc(db, 'published_incentives', op.docId), {
+              status: 'SUPERSEDED',
+              supersededByBatchId: batchId,
+              supersededByRecordId: op.supersededByRecordId,
+              supersededAt: now,
+              supersededReason: 'Replaced by Salary Sheet Commission shown as Incentive',
+            });
+          } else if (op.kind === 'set_incentive') {
+            wb.set(doc(db, 'published_incentives', op.docData.recordId), op.docData);
+          } else {
+            wb.set(doc(db, 'monthly_summaries', op.docData.summaryId), op.docData);
+          }
+        }
+        try {
+          await wb.commit();
+        } catch {
+          for (const op of chunk) {
+            await commitSingleOpWithSelfHeal(op);
+          }
+        }
+      }),
+    );
+  }
+
+  invalidateFirestoreCacheKeys('published_incentives', 'monthly_summaries');
+
+  try {
+    await writeSalaryAuditLog({
+      action: 'COMMISSION_PUBLISHED_AS_INCENTIVE',
+      targetType: 'published_incentives',
+      targetId: batchId,
+      summary: `${actor.email} published Salary Sheet Commission (₹${(totalIncentivePaise / 100).toFixed(2)}) as Monthly Incentive for ${publishedCount} employee(s) (${params.scopeLabel || months.join(', ')})${supersededCount > 0 ? `; superseded ${supersededCount} prior record(s)` : ''}.`,
+    });
+  } catch (error) {
+    handleFirestoreError(error, OperationType.CREATE, 'audit_logs');
+  }
+
+  return {
+    publishedCount,
+    supersededCount,
+    totalIncentivePaise,
+  };
 }
 
 /**
@@ -1338,17 +1782,25 @@ export function prepareCommissionRemovedSlip(
 /**
  * Super Admin ONLY: Bulk-removes `salesCommissionPaise` (sets to ₹0) from all eligible
  * filtered salary slips so Gross Earnings & Net Payable Salary drop by the exact commission amount.
- * Preserves immutable fields, enforces Payroll Lock, writes in atomic Firestore batches,
- * invalidates local cache, and logs an immutable audit entry.
+ * When `moveToIncentives` is true, also publishes those exact Commission amounts as Monthly Incentive
+ * records (`published_incentives` + `monthly_summaries`) with zero double-counting.
  */
 export async function removeCommissionFromSalarySlipsBatch(params: {
   slips: SalarySlip[];
   scopeLabel?: string;
+  moveToIncentives?: boolean;
+  visibilitySettings?: PortalVisibilitySettings | null;
 }): Promise<RemoveCommissionBatchResult> {
-  const { slips, scopeLabel } = params;
+  const { slips, scopeLabel, moveToIncentives = false, visibilitySettings } = params;
   const eligible = slips.filter((s) => toSafeNonNegInt(s.salesCommissionPaise) > 0);
   if (eligible.length === 0) {
-    return { updatedCount: 0, totalCommissionRemovedPaise: 0, skipped: [] };
+    return {
+      updatedCount: 0,
+      totalCommissionRemovedPaise: 0,
+      incentivesPublishedCount: 0,
+      supersededPreviousIncentivesCount: 0,
+      skipped: [],
+    };
   }
 
   const actor = requireActor();
@@ -1361,7 +1813,9 @@ export async function removeCommissionFromSalarySlipsBatch(params: {
     if (lockSnap.exists()) {
       const lockData = lockSnap.data() as { lockedMonths?: unknown };
       if (Array.isArray(lockData.lockedMonths)) {
-        const lockedHit = months.find((m) => lockData.lockedMonths && (lockData.lockedMonths as unknown[]).includes(m));
+        const lockedHit = months.find(
+          (m) => lockData.lockedMonths && (lockData.lockedMonths as unknown[]).includes(m),
+        );
         if (lockedHit) {
           throw new Error(
             `Month ${lockedHit} is Payroll-Locked. Unlock ${lockedHit} in Pro Insights & Loans before modifying salary slips.`,
@@ -1398,11 +1852,36 @@ export async function removeCommissionFromSalarySlipsBatch(params: {
     });
   }
 
+  let incentivesPublishedCount = 0;
+  let supersededPreviousIncentivesCount = 0;
+
+  // Publish Commission as Monthly Incentive FIRST (before zeroing salary_slips) so a transient failure
+  // never strips commission amounts from salary slips without saving them as incentives.
+  if (moveToIncentives && toCommit.length > 0) {
+    const incRes = await publishCommissionAsMonthlyIncentivesBatch({
+      items: toCommit.map((item) => ({
+        employeeId: item.docData.employeeId,
+        authUid: item.docData.authUid || '',
+        employeeName: item.docData.employeeName,
+        branchId: item.docData.branchId,
+        branchName: item.docData.branchName,
+        monthKey: item.docData.monthKey,
+        commissionPaise: item.removedPaise,
+      })),
+      visibilitySettings,
+      scopeLabel,
+    });
+    incentivesPublishedCount = incRes.publishedCount;
+    supersededPreviousIncentivesCount = incRes.supersededCount;
+  }
+
   let updatedCount = 0;
   let totalCommissionRemovedPaise = 0;
 
-  for (let i = 0; i < toCommit.length; i += 150) {
-    const chunk = toCommit.slice(i, i + 150);
+  // Commit salary_slips in safe 8-doc mini-batches (under 20-lookup rule cap) with per-slip self-healing fallback
+  const SLIP_MINI_BATCH = 8;
+  for (let i = 0; i < toCommit.length; i += SLIP_MINI_BATCH) {
+    const chunk = toCommit.slice(i, i + SLIP_MINI_BATCH);
     const wb = writeBatch(db);
     for (const item of chunk) {
       wb.set(doc(db, 'salary_slips', item.docData.slipId), item.docData);
@@ -1413,9 +1892,30 @@ export async function removeCommissionFromSalarySlipsBatch(params: {
         updatedCount += 1;
         totalCommissionRemovedPaise += item.removedPaise;
       }
-    } catch (error) {
-      handleFirestoreError(error, OperationType.UPDATE, 'salary_slips');
-      throw error;
+    } catch {
+      for (const item of chunk) {
+        let payload = item.docData;
+        const ref = doc(db, 'salary_slips', payload.slipId);
+        try {
+          let liveSnap;
+          try {
+            liveSnap = await getDocFromServer(ref);
+          } catch {
+            liveSnap = await getDoc(ref);
+          }
+          if (liveSnap.exists()) {
+            const liveData = liveSnap.data() as Partial<SalarySlip>;
+            if (typeof liveData.uploadedAt === 'string' && liveData.uploadedAt.length > 0 && liveData.uploadedAt.length <= 40) {
+              payload = { ...payload, uploadedAt: liveData.uploadedAt };
+            }
+          }
+          await setDoc(ref, payload);
+          updatedCount += 1;
+          totalCommissionRemovedPaise += item.removedPaise;
+        } catch (slipErr) {
+          handleFirestoreError(slipErr, OperationType.UPDATE, `salary_slips/${payload.slipId}`);
+        }
+      }
     }
   }
 
@@ -1436,6 +1936,8 @@ export async function removeCommissionFromSalarySlipsBatch(params: {
   return {
     updatedCount,
     totalCommissionRemovedPaise,
+    incentivesPublishedCount,
+    supersededPreviousIncentivesCount,
     skipped,
   };
 }

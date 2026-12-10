@@ -339,6 +339,7 @@ export interface ParsedSalaryRow {
   adhocAllowancePaise: number;
   travelingAllowancePaise: number;
   salesCommissionPaise: number;
+  excludedCommissionPaise: number;
   specialAllowancePaise: number;
   overtimePaise: number;
   incentivePaise: number;
@@ -375,6 +376,8 @@ export interface SalarySheetParseSummary {
   totalGrossPaise: number;
   totalDeductionsPaise: number;
   totalNetPaise: number;
+  totalExcludedCommissionPaise: number;
+  excludedCommissionRowCount: number;
 }
 
 export type RawSalaryInputRow = {
@@ -553,11 +556,18 @@ function getDaysInMonth(monthKey: string): number {
   return new Date(Number(m[1]), Number(m[2]), 0).getDate();
 }
 
+export interface ParseSalarySheetOptions {
+  /** When true, Sales Commission is excluded from Salary totals (salesCommissionPaise = 0) and preserved in excludedCommissionPaise to publish separately as Incentive. */
+  excludeCommissionFromSalary?: boolean;
+}
+
 export function parseSalarySheetRows(
   rawRows: RawSalaryInputRow[],
   employees: Employee[],
   defaultMonthKey: string,
+  options?: ParseSalarySheetOptions,
 ): SalarySheetParseSummary {
+  const excludeCommissionFromSalary = options?.excludeCommissionFromSalary === true;
   const empById = new Map<string, Employee>();
   const empByLogin = new Map<string, Employee>();
   for (const emp of employees) {
@@ -1232,8 +1242,10 @@ export function parseSalarySheetRows(
       Number.isFinite(adhocVal) && adhocVal > 0 ? rupeesToPaise(adhocVal) : 0;
     const travelingAllowancePaise =
       Number.isFinite(travelingVal) && travelingVal > 0 ? rupeesToPaise(travelingVal) : 0;
-    let salesCommissionPaise =
+    const rawSalesCommissionPaise =
       Number.isFinite(salesCommVal) && salesCommVal > 0 ? rupeesToPaise(salesCommVal) : 0;
+    const excludedCommissionPaise = excludeCommissionFromSalary ? rawSalesCommissionPaise : 0;
+    let salesCommissionPaise = excludeCommissionFromSalary ? 0 : rawSalesCommissionPaise;
     const specialAllowancePaise =
       Number.isFinite(specialVal) && specialVal > 0 ? rupeesToPaise(specialVal) : 0;
     let overtimePaise =
@@ -1339,8 +1351,9 @@ export function parseSalarySheetRows(
     // while strictly preserving Firestore's `grossEarningsPaise == sum(earningComponents)` invariant.
     if (!hasNaNMoney && !hasNegMoney && String(sheetEarnGrossRaw ?? '').trim() !== '') {
       const sheetGrossNum = parseNumericField(sheetEarnGrossRaw);
-      const sheetGrossPaise =
+      const rawSheetGrossPaise =
         Number.isFinite(sheetGrossNum) && sheetGrossNum > 0 ? rupeesToPaise(sheetGrossNum) : 0;
+      const sheetGrossPaise = Math.max(0, rawSheetGrossPaise - excludedCommissionPaise);
       const deltaPaise = sheetGrossPaise - grossEarningsPaise;
       if (sheetGrossPaise > 0 && sheetGrossPaise % 100 === 0 && deltaPaise !== 0 && Math.abs(deltaPaise) <= 100) {
         const tryApplyDelta = (onlyFractional: boolean): boolean => {
@@ -1403,9 +1416,10 @@ export function parseSalarySheetRows(
     const crossCheckIssues: string[] = [];
     if (String(sheetEarnGrossRaw ?? '').trim() !== '') {
       const sheetGrossNum = parseNumericField(sheetEarnGrossRaw);
-      if (Number.isFinite(sheetGrossNum) && Math.abs(rupeesToPaise(sheetGrossNum) - grossEarningsPaise) > 100) {
+      const expectedGrossPaise = rupeesToPaise(sheetGrossNum) - excludedCommissionPaise;
+      if (Number.isFinite(sheetGrossNum) && Math.abs(expectedGrossPaise - grossEarningsPaise) > 100) {
         crossCheckIssues.push(
-          `Excel EARN GROSS (₹${sheetGrossNum.toFixed(2)}) ≠ Sum of Earnings (₹${(grossEarningsPaise / 100).toFixed(2)})`,
+          `Excel EARN GROSS (₹${(expectedGrossPaise / 100).toFixed(2)}) ≠ Sum of Earnings (₹${(grossEarningsPaise / 100).toFixed(2)})`,
         );
       }
     }
@@ -1419,9 +1433,10 @@ export function parseSalarySheetRows(
     }
     if (String(sheetNetPayRaw ?? '').trim() !== '') {
       const sheetNetNum = parseNumericField(sheetNetPayRaw);
-      if (Number.isFinite(sheetNetNum) && Math.abs(rupeesToPaise(sheetNetNum) - netPayablePaise) > 100) {
+      const expectedNetPaise = rupeesToPaise(sheetNetNum) - excludedCommissionPaise;
+      if (Number.isFinite(sheetNetNum) && Math.abs(expectedNetPaise - netPayablePaise) > 100) {
         crossCheckIssues.push(
-          `Excel NET PAY (₹${sheetNetNum.toFixed(2)}) ≠ Computed Net (₹${(netPayablePaise / 100).toFixed(2)})`,
+          `Excel NET PAY (₹${(expectedNetPaise / 100).toFixed(2)}) ≠ Computed Net (₹${(netPayablePaise / 100).toFixed(2)})`,
         );
       }
     }
@@ -1556,6 +1571,7 @@ export function parseSalarySheetRows(
       adhocAllowancePaise,
       travelingAllowancePaise,
       salesCommissionPaise,
+      excludedCommissionPaise,
       specialAllowancePaise,
       overtimePaise,
       incentivePaise,
@@ -1597,6 +1613,8 @@ export function parseSalarySheetRows(
     totalGrossPaise: validRows.reduce((s, r) => s + r.grossEarningsPaise, 0),
     totalDeductionsPaise: validRows.reduce((s, r) => s + r.totalDeductionsPaise, 0),
     totalNetPaise: validRows.reduce((s, r) => s + r.netPayablePaise, 0),
+    totalExcludedCommissionPaise: validRows.reduce((s, r) => s + r.excludedCommissionPaise, 0),
+    excludedCommissionRowCount: validRows.filter((r) => r.excludedCommissionPaise > 0).length,
   };
 }
 
@@ -1690,6 +1708,7 @@ export function parseSalaryCsvText(
   csvText: string,
   employees: Employee[],
   defaultMonthKey: string,
+  options?: ParseSalarySheetOptions,
 ): SalarySheetParseSummary {
   const rawRows = extractRawSalaryRowsFromCsv(csvText);
   if (rawRows.length === 0) {
@@ -1703,9 +1722,11 @@ export function parseSalaryCsvText(
       totalGrossPaise: 0,
       totalDeductionsPaise: 0,
       totalNetPaise: 0,
+      totalExcludedCommissionPaise: 0,
+      excludedCommissionRowCount: 0,
     };
   }
-  return parseSalarySheetRows(rawRows, employees, defaultMonthKey);
+  return parseSalarySheetRows(rawRows, employees, defaultMonthKey, options);
 }
 
 /**
