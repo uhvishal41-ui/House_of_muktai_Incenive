@@ -151,7 +151,7 @@ type StaffTab =
   | 'profile'
   | 'settings';
 type ProfileSubView = 'details' | 'queries';
-type StatementsSubView = 'incentives' | 'salary';
+type StatementsSubView = 'both' | 'incentives' | 'salary';
 
 interface StatementRowProps {
   rec: PublishedIncentive;
@@ -264,7 +264,7 @@ export function EmployeePortal() {
 
   const [activeTab, setActiveTab] = useState<StaffTab>('home');
   const [profileSubView, setProfileSubView] = useState<ProfileSubView>('details');
-  const [statementsSubView, setStatementsSubView] = useState<StatementsSubView>('incentives');
+  const [statementsSubView, setStatementsSubView] = useState<StatementsSubView>('both');
   const [rawIncentives, setRawIncentives] = useState<PublishedIncentive[]>([]);
   const [rawSummaries, setRawSummaries] = useState<MonthlySummary[]>([]);
   const [notifications, setNotifications] = useState<EmployeeNotification[]>([]);
@@ -684,8 +684,10 @@ export function EmployeePortal() {
     const set = new Set<string>(publishedMonthKeys);
     for (const s of activeSummaries) set.add(s.monthKey);
     for (const sl of salarySlips) set.add(sl.monthKey);
+    for (const p of payoutRecords) set.add(p.monthKey);
+    for (const a of adjustments) if (a.status === 'ACTIVE') set.add(a.monthKey);
     return Array.from(set).sort((a, b) => b.localeCompare(a));
-  }, [activeSummaries, publishedMonthKeys, salarySlips]);
+  }, [activeSummaries, publishedMonthKeys, salarySlips, payoutRecords, adjustments]);
 
   // Auto-focus latest published month whenever availableMonths changes
   useEffect(() => {
@@ -736,12 +738,7 @@ export function EmployeePortal() {
     [salarySlips, selectedMonth],
   );
 
-  // Auto-default Statements tab to Salary Slips when employee has salary slips but 0 incentive records (e.g. Non-Sales staff)
-  useEffect(() => {
-    if (salarySlips.length > 0 && incentives.length === 0) {
-      setStatementsSubView('salary');
-    }
-  }, [salarySlips.length, incentives.length]);
+  // Keep Statements view synchronized on 'both' so selecting any month displays both Incentive & Salary details together
 
   const handleRaiseSalarySlipQuery = (slip: SalarySlip) => {
     setQueryMonth(slip.monthKey);
@@ -772,8 +769,12 @@ export function EmployeePortal() {
     return Array.from(set).sort((a, b) => b.localeCompare(a));
   }, [salesTargets, employeeProfile]);
 
-  // Keep selectedTargetMonth focused on the newest target month (even if that month has 0 sales published yet!)
+  // Sync target month strictly with the top selectedMonth whenever the employee switches months
   useEffect(() => {
+    if (selectedMonth) {
+      setSelectedTargetMonth(selectedMonth);
+      return;
+    }
     if (relevantTargetMonths.length === 0) {
       if (selectedTargetMonth !== '') setSelectedTargetMonth('');
       return;
@@ -781,7 +782,7 @@ export function EmployeePortal() {
     if (!relevantTargetMonths.includes(selectedTargetMonth)) {
       setSelectedTargetMonth(relevantTargetMonths[0]);
     }
-  }, [relevantTargetMonths, selectedTargetMonth]);
+  }, [selectedMonth, relevantTargetMonths, selectedTargetMonth]);
 
   const activeTargetMonth = selectedTargetMonth || selectedMonth;
 
@@ -859,10 +860,6 @@ export function EmployeePortal() {
     [safeMonthlyHistory],
   );
 
-  const latestRecord = useMemo(
-    () => incentives.find((r) => r.status === 'PUBLISHED') || null,
-    [incentives],
-  );
   const unreadCount = notifications.filter((n) => !n.read).length;
   const openQueriesCount = queries.filter((q) => q.status !== 'RESOLVED').length;
 
@@ -1393,6 +1390,18 @@ export function EmployeePortal() {
   const sortedMonthDailyRecords = [...monthDailyRecords].sort((a, b) =>
     normalizeRecordPeriod(b).periodStart.localeCompare(normalizeRecordPeriod(a).periodStart),
   );
+  const selectedMonthLatestRecord =
+    sortedMonthDailyRecords[0] || monthMonthlyRecords[0] || monthCustomRecords[0] || null;
+  const selectedMonthHasIncentive = Boolean(
+    (selectedMonthAgg && selectedMonthAgg.sourceType !== 'NO_DATA') ||
+      selectedMonthAdjNetPaise !== 0 ||
+      monthMonthlyRecords.length > 0 ||
+      monthDailyRecords.length > 0 ||
+      monthCustomRecords.length > 0,
+  );
+  const selectedMonthSalaryNetPaise = selectedMonthSalarySlip?.netPayablePaise || 0;
+  const selectedMonthCombinedTakeHomePaise =
+    selectedMonthSalaryNetPaise + (selectedMonthHasIncentive ? netPayablePaise : 0);
 
   const targetAchievedSalePaise = targetMonthAgg?.totalSaleAmtPaise || 0;
   const targetAchievedSaleQty = targetMonthAgg?.totalSaleQty || 0;
@@ -1706,28 +1715,141 @@ export function EmployeePortal() {
                   </div>
                 )}
 
-                {/* Compact Month Switcher Bar (Updates all 4 dashboard sections simultaneously) */}
-                <div className="flex items-center justify-between gap-3">
-                  <div className="min-w-0">
-                    <p className="text-xs font-medium text-slate-500">
-                      {selectedMonth
-                        ? `${formatMonthLabel(selectedMonth)} · ${employeeProfile!.branchName}`
-                        : employeeProfile!.branchName}
-                    </p>
+                {/* Top Unified Month Selector Bar — Controls ALL Incentive & Salary details below */}
+                <div className="bg-white border border-slate-200/90 rounded-2xl p-3.5 sm:p-4 shadow-2xs space-y-3">
+                  <div className="flex flex-wrap items-center justify-between gap-3">
+                    <div className="min-w-0">
+                      <p className="text-[11px] font-semibold uppercase tracking-wide text-[#9A7625]">
+                        {isMr ? 'निवडलेला महिना (पगार + इन्सेंटिव्ह)' : 'Selected Month (Salary + Incentive)'}
+                      </p>
+                      <p className="text-sm font-bold text-[#0F1F3D] truncate mt-0.5">
+                        {selectedMonth
+                          ? `${formatMonthLabel(selectedMonth)} · ${employeeProfile!.branchName}`
+                          : employeeProfile!.branchName}
+                      </p>
+                    </div>
+                    {availableMonths.length > 0 && (
+                      <div className="flex items-center gap-2 shrink-0">
+                        <label
+                          htmlFor="employee-top-month-select"
+                          className="text-xs font-medium text-slate-500 hidden sm:inline"
+                        >
+                          {isMr ? 'महिना बदला:' : 'Month:'}
+                        </label>
+                        <select
+                          id="employee-top-month-select"
+                          aria-label={isMr ? 'महिना निवडा' : 'Select dashboard month'}
+                          value={selectedMonth}
+                          onChange={(e) => {
+                            const nextMonth = e.target.value;
+                            setSelectedMonth(nextMonth);
+                            setQueryMonth(nextMonth);
+                          }}
+                          className="h-9 px-3 rounded-xl bg-[#F8FAFC] border border-[#0F1F3D]/20 text-xs font-bold text-[#0F1F3D] focus:outline-none focus:ring-2 focus:ring-[#0F1F3D]/20 cursor-pointer"
+                        >
+                          {availableMonths.map((m) => (
+                            <option key={m} value={m}>
+                              {formatMonthLabel(m)}
+                            </option>
+                          ))}
+                        </select>
+                      </div>
+                    )}
                   </div>
-                  {availableMonths.length > 1 && (
-                    <select
-                      aria-label={isMr ? 'महिना निवडा' : 'Select dashboard month'}
-                      value={selectedMonth}
-                      onChange={(e) => setSelectedMonth(e.target.value)}
-                      className="h-9 px-3 rounded-xl bg-white border border-slate-200 text-xs font-semibold text-[#0F1F3D] focus:outline-none focus:ring-2 focus:ring-[#0F1F3D]/20 cursor-pointer shrink-0"
+
+                  {/* Instant Selected-Month Snapshot: BOTH Incentive + Salary side-by-side */}
+                  {selectedMonth && (
+                    <div
+                      data-testid="employee-selected-month-summary"
+                      className="grid grid-cols-1 sm:grid-cols-3 gap-2.5 pt-2.5 border-t border-slate-100"
                     >
-                      {availableMonths.map((m) => (
-                        <option key={m} value={m}>
-                          {formatMonthLabel(m)}
-                        </option>
-                      ))}
-                    </select>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          document
+                            .getElementById('employee-salary-monthly-section')
+                            ?.scrollIntoView({ behavior: 'smooth', block: 'start' });
+                        }}
+                        className="text-left rounded-xl bg-[#FDF8EC] border border-[#B8923A]/35 px-3.5 py-2.5 hover:border-[#B8923A] transition-colors cursor-pointer"
+                      >
+                        <p className="text-[11px] font-semibold text-[#9A7625]">
+                          {isMr
+                            ? `${formatMonthLabel(selectedMonth)} पगार (Net Salary)`
+                            : `${formatMonthLabel(selectedMonth)} Net Salary`}
+                        </p>
+                        <p className="text-base sm:text-lg font-mono tabular-nums font-bold text-[#0F1F3D] mt-0.5">
+                          {selectedMonthSalarySlip
+                            ? formatINRFromPaise(selectedMonthSalarySlip.netPayablePaise)
+                            : isMr
+                              ? 'उपलब्ध नाही'
+                              : 'Not published'}
+                        </p>
+                        <p className="text-[11px] text-slate-500 mt-0.5 truncate">
+                          {selectedMonthSalarySlip
+                            ? `${isMr ? 'पगार दिवस' : 'Paid Days'}: ${selectedMonthSalarySlip.paidDays}/${selectedMonthSalarySlip.totalDays}`
+                            : isMr
+                              ? 'या महिन्याची स्लिप अपलोड नाही'
+                              : 'No salary slip for this month'}
+                        </p>
+                      </button>
+
+                      <button
+                        type="button"
+                        onClick={() => {
+                          document
+                            .getElementById('employee-salary-monthly-section')
+                            ?.scrollIntoView({ behavior: 'smooth', block: 'start' });
+                        }}
+                        className="text-left rounded-xl bg-emerald-50/70 border border-emerald-200/80 px-3.5 py-2.5 hover:border-emerald-400 transition-colors cursor-pointer"
+                      >
+                        <p className="text-[11px] font-semibold text-emerald-800">
+                          {isMr
+                            ? `${formatMonthLabel(selectedMonth)} इन्सेंटिव्ह (Incentive)`
+                            : `${formatMonthLabel(selectedMonth)} Incentive`}
+                        </p>
+                        <p className="text-base sm:text-lg font-mono tabular-nums font-bold text-emerald-950 mt-0.5">
+                          {selectedMonthHasIncentive
+                            ? formatINRFromPaise(netPayablePaise)
+                            : isMr
+                              ? '₹0.00'
+                              : '₹0.00'}
+                        </p>
+                        <p className="text-[11px] text-emerald-700/90 mt-0.5 truncate">
+                          {selectedMonthAgg?.sourceType === 'MONTHLY_RECORD'
+                            ? isMr
+                              ? 'मासिक कमिशन / इन्सेंटिव्ह'
+                              : 'Monthly incentive record'
+                            : selectedMonthAgg?.sourceType === 'DAILY_AGGREGATE'
+                              ? isMr
+                                ? `${selectedMonthAgg.publishedDaysCount} दिवसांचे एकूण इन्सेंटिव्ह`
+                                : `${selectedMonthAgg.publishedDaysCount} active day(s)`
+                              : isMr
+                                ? 'या महिन्याचे इन्सेंटिव्ह नाही'
+                                : 'No incentive for this month'}
+                        </p>
+                      </button>
+
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setStatementsSubView('both');
+                          setActiveTab('statements');
+                        }}
+                        className="text-left rounded-xl bg-[#0F1F3D] text-white px-3.5 py-2.5 hover:bg-[#162B50] transition-colors cursor-pointer"
+                      >
+                        <p className="text-[11px] font-semibold text-[#DFC27D]">
+                          {isMr
+                            ? `एकूण मासिक उत्पन्न (${formatMonthLabel(selectedMonth)})`
+                            : `Total Take-Home (${formatMonthLabel(selectedMonth)})`}
+                        </p>
+                        <p className="text-base sm:text-lg font-mono tabular-nums font-bold text-white mt-0.5">
+                          {formatINRFromPaise(selectedMonthCombinedTakeHomePaise)}
+                        </p>
+                        <p className="text-[11px] text-slate-300 mt-0.5 truncate">
+                          {isMr ? 'संपूर्ण पगार व इन्सेंटिव्ह स्लिप पहा →' : 'Open full Salary + Incentive slips →'}
+                        </p>
+                      </button>
+                    </div>
                   )}
                 </div>
 
@@ -1852,12 +1974,20 @@ export function EmployeePortal() {
                               : isMr
                                 ? `दैनिक इन्सेंटिव्ह कमाई (${dailyIncentiveModel.shortDateLabel})`
                                 : `Daily Incentive Earned (${dailyIncentiveModel.shortDateLabel})`
-                            : isMr
-                              ? 'दैनिक इन्सेंटिव्ह कमाई'
-                              : 'Daily Incentive Earned'}
+                            : monthMonthlyRecords.length > 0 && selectedMonth
+                              ? isMr
+                                ? `मासिक इन्सेंटिव्ह / कमिशन (${formatMonthLabel(selectedMonth)})`
+                                : `Monthly Incentive / Commission (${formatMonthLabel(selectedMonth)})`
+                              : isMr
+                                ? `दैनिक इन्सेंटिव्ह कमाई${selectedMonth ? ` (${formatMonthLabel(selectedMonth)})` : ''}`
+                                : `Daily Incentive Earned${selectedMonth ? ` (${formatMonthLabel(selectedMonth)})` : ''}`}
                         </p>
                         <p className="mt-1.5 text-2xl sm:text-3xl font-bold font-mono tabular-nums tracking-tight text-white">
-                          {formatCleanINRFromPaise(dailyIncentiveModel.amountPaise)}
+                          {dailyIncentiveModel.hasDailyRecord
+                            ? formatCleanINRFromPaise(dailyIncentiveModel.amountPaise)
+                            : monthMonthlyRecords.length > 0
+                              ? formatCleanINRFromPaise(monthMonthlyRecords[0].totalPaise)
+                              : formatCleanINRFromPaise(0)}
                         </p>
                         <p className="mt-1 text-xs text-slate-300">
                           {dailyIncentiveModel.hasDailyRecord
@@ -1866,21 +1996,25 @@ export function EmployeePortal() {
                                 ? 'आजच्या शीटनुसार कमाई'
                                 : "Earned on today's sheet"
                               : isMr
-                                ? 'शेवटचा अपलोड केलेला कार्यरत दिवस'
-                                : 'Latest uploaded working day'
-                            : isMr
-                              ? 'या महिन्यात अद्याप दैनिक शीट अपलोड झालेली नाही.'
-                              : 'No daily sheet uploaded for this month yet.'}
+                                ? `${formatMonthLabel(selectedMonth)} मधील शेवटचा अपलोड केलेला कार्यरत दिवस`
+                                : `Latest uploaded working day in ${formatMonthLabel(selectedMonth)}`
+                            : monthMonthlyRecords.length > 0
+                              ? isMr
+                                ? `${formatMonthLabel(selectedMonth)} साठी मासिक इन्सेंटिव्ह प्रसिद्ध केले आहे.`
+                                : `Monthly incentive published for ${formatMonthLabel(selectedMonth)}.`
+                              : isMr
+                                ? `${selectedMonth ? formatMonthLabel(selectedMonth) : 'या महिन्यात'} अद्याप दैनिक इन्सेंटिव्ह शीट अपलोड झालेली नाही.`
+                                : `No daily incentive sheet uploaded for ${selectedMonth ? formatMonthLabel(selectedMonth) : 'this month'} yet.`}
                           {dailyIncentiveModel.saleAmtPaise > 0
                             ? ` · ${t.saleLabel}: ${formatCleanINRFromPaise(dailyIncentiveModel.saleAmtPaise)}`
                             : ''}
                         </p>
                       </div>
 
-                      {latestRecord && (
+                      {selectedMonthLatestRecord && (
                         <button
                           type="button"
-                          onClick={() => handleDownloadRecordPdf(latestRecord)}
+                          onClick={() => handleDownloadRecordPdf(selectedMonthLatestRecord)}
                           className="min-h-[40px] px-3.5 rounded-xl bg-[#B8923A] hover:bg-[#A6812F] text-[#0F1F3D] text-xs font-bold inline-flex items-center justify-center gap-1.5 shrink-0 cursor-pointer transition-colors self-start sm:self-center"
                         >
                           <FileDown className="w-3.5 h-3.5" />
@@ -1889,7 +2023,7 @@ export function EmployeePortal() {
                       )}
                     </div>
 
-                    {/* Recent Daily Entries Table / List */}
+                    {/* Recent Daily Entries Table / List (Strictly scoped to selectedMonth) */}
                     {sortedMonthDailyRecords.length > 0 ? (
                       <div className="divide-y divide-slate-100">
                         {sortedMonthDailyRecords.slice(0, 5).map((rec) => {
@@ -1943,21 +2077,23 @@ export function EmployeePortal() {
                           </div>
                         )}
                       </div>
-                    ) : latestRecord ? (
+                    ) : selectedMonthLatestRecord ? (
                       <StatementRecordCard
-                        rec={latestRecord}
+                        rec={selectedMonthLatestRecord}
                         t={t}
                         onDownloadPdf={handleDownloadRecordPdf}
                       />
                     ) : (
                       <p className="text-xs text-slate-500 px-5 py-6 text-center">
-                        {t.noPublishedYet}
+                        {selectedMonth
+                          ? `${t.noDailyRecords} ${formatMonthLabel(selectedMonth)}.`
+                          : t.noPublishedYet}
                       </p>
                     )}
                   </div>
 
-                  {/* Custom Period Statements (if any) */}
-                  {partitioned.customPeriodRecords.length > 0 && (
+                  {/* Custom Period Statements overlapping selectedMonth (if any) */}
+                  {monthCustomRecords.length > 0 && (
                     <div className="bg-white border border-slate-200/90 rounded-2xl overflow-hidden shadow-2xs">
                       <div className="px-4 sm:px-5 py-3 border-b border-slate-100">
                         <h3 className="text-xs font-semibold text-[#0F1F3D]">
@@ -1965,7 +2101,7 @@ export function EmployeePortal() {
                         </h3>
                       </div>
                       <div className="divide-y divide-slate-100">
-                        {partitioned.customPeriodRecords.slice(0, 4).map((rec) => (
+                        {monthCustomRecords.slice(0, 4).map((rec) => (
                           <StatementRecordCard
                             key={rec.recordId}
                             rec={rec}
@@ -1982,6 +2118,7 @@ export function EmployeePortal() {
                 {/* 4) SALARY & MONTHLY INCENTIVE                             */}
                 {/* ========================================================= */}
                 <section
+                  id="employee-salary-monthly-section"
                   data-testid="employee-section-salary-monthly"
                   aria-label={isMr ? 'पगार आणि मासिक इन्सेंटिव्ह' : 'Salary and Monthly Incentive'}
                   className="space-y-4"
@@ -2000,59 +2137,50 @@ export function EmployeePortal() {
                     )}
                   </div>
 
-                  {/* Combined Monthly Take-Home Summary Banner (when Salary Slip is published) */}
-                  {(selectedMonthSalarySlip || salarySlips[0]) && (
+                  {/* Combined Monthly Take-Home Summary Banner (Strictly scoped to selectedMonth) */}
+                  {selectedMonth && (selectedMonthSalarySlip || selectedMonthHasIncentive) && (
                     <div className="bg-gradient-to-r from-[#0F1F3D] via-[#162B50] to-[#1E3A5F] text-white rounded-2xl p-4 sm:p-5 border border-[#B8923A]/40 shadow-xs flex flex-col sm:flex-row sm:items-center justify-between gap-4">
                       <div className="space-y-1">
                         <p className="text-xs font-semibold text-[#DFC27D]">
                           {isMr
-                            ? `एकूण मासिक उत्पन्न (${formatMonthLabel((selectedMonthSalarySlip || salarySlips[0]).monthKey)})`
-                            : `Total Monthly Take-Home (${formatMonthLabel((selectedMonthSalarySlip || salarySlips[0]).monthKey)})`}
+                            ? `एकूण मासिक उत्पन्न (${formatMonthLabel(selectedMonth)})`
+                            : `Total Monthly Take-Home (${formatMonthLabel(selectedMonth)})`}
                         </p>
                         <p className="text-2xl sm:text-3xl font-mono tabular-nums font-bold text-white">
-                          {formatINRFromPaise(
-                            (selectedMonthSalarySlip || salarySlips[0]).netPayablePaise +
-                              ((selectedMonthSalarySlip || salarySlips[0]).monthKey === selectedMonth
-                                ? netPayablePaise
-                                : 0),
-                          )}
+                          {formatINRFromPaise(selectedMonthCombinedTakeHomePaise)}
                         </p>
                         <p className="text-xs text-slate-200 font-mono tabular-nums">
                           {isMr ? 'निव्वळ पगार' : 'Net Salary'}:{' '}
                           <strong className="text-[#DFC27D]">
-                            {formatINRFromPaise(
-                              (selectedMonthSalarySlip || salarySlips[0]).netPayablePaise,
-                            )}
+                            {selectedMonthSalarySlip
+                              ? formatINRFromPaise(selectedMonthSalarySlip.netPayablePaise)
+                              : isMr
+                                ? 'प्रसिद्ध नाही'
+                                : 'Not published'}
                           </strong>
-                          {((selectedMonthSalarySlip || salarySlips[0]).monthKey === selectedMonth
-                            ? netPayablePaise
-                            : 0) > 0 && (
-                            <>
-                              {' '}
-                              + {isMr ? 'निव्वळ इन्सेंटिव्ह' : 'Net Incentive'}:{' '}
-                              <strong className="text-emerald-300">
-                                {formatINRFromPaise(netPayablePaise)}
-                              </strong>
-                            </>
-                          )}
+                          {' · '}
+                          {isMr ? 'निव्वळ इन्सेंटिव्ह' : 'Net Incentive'}:{' '}
+                          <strong className="text-emerald-300">
+                            {formatINRFromPaise(selectedMonthHasIncentive ? netPayablePaise : 0)}
+                          </strong>
                         </p>
                       </div>
                       <div className="flex flex-wrap items-center gap-2 shrink-0">
                         <button
                           type="button"
                           onClick={() => {
-                            setStatementsSubView('salary');
+                            setStatementsSubView('both');
                             setActiveTab('statements');
                           }}
                           className="min-h-[40px] px-3.5 rounded-xl bg-[#B8923A] hover:bg-[#A6812F] text-[#0F1F3D] text-xs font-bold cursor-pointer transition-colors"
                         >
-                          {isMr ? 'सर्व पगार स्लिप्स पहा' : 'View Salary Slips'}
+                          {isMr ? 'पगार + इन्सेंटिव्ह स्लिप्स पहा' : 'View Salary + Incentive Slips'}
                         </button>
                       </div>
                     </div>
                   )}
 
-                  {/* Monthly Salary Slip Quick Card */}
+                  {/* Monthly Salary Slip Quick Card (Strictly scoped to selectedMonth) */}
                   <SalarySlipHomeCard
                     slip={selectedMonthSalarySlip}
                     allSlips={salarySlips}
@@ -2629,8 +2757,69 @@ export function EmployeePortal() {
             {/* =============================================================== */}
             {activeTab === 'statements' && (
               <PageTransition key="tab-statements" className="space-y-4 sm:space-y-5">
-                {/* Clean Segmented Toggle: Incentive Statements vs Monthly Salary Slips */}
-                <div className="inline-flex p-1 rounded-xl bg-white border border-slate-200/90 shadow-2xs">
+                {/* Unified Top Month Selector controlling BOTH Salary & Incentive Statements */}
+                <section className="bg-white border border-slate-200/90 rounded-2xl p-4 flex flex-col sm:flex-row sm:items-center justify-between gap-3 shadow-2xs">
+                  <div>
+                    <h2 className="text-sm sm:text-base font-semibold text-[#0F1F3D]">
+                      {selectedMonth
+                        ? isMr
+                          ? `${formatMonthLabel(selectedMonth)} — पगार आणि इन्सेंटिव्ह तपशील`
+                          : `${formatMonthLabel(selectedMonth)} — Salary & Incentive Details`
+                        : t.statementsHeader}
+                    </h2>
+                    <p className="text-[11px] text-slate-500 mt-0.5">
+                      {isMr
+                        ? 'वरील महिना निवडल्यावर त्या महिन्याचा पगार आणि इन्सेंटिव्ह दोन्ही तपशील खाली दिसतील.'
+                        : 'Select any month to view both your Salary Slip and Incentive statements together.'}
+                    </p>
+                  </div>
+                  <div className="grid grid-cols-2 sm:inline-flex items-center gap-1.5 p-1 rounded-xl bg-slate-100/90 border border-slate-200/80 shrink-0">
+                    <select
+                      aria-label="Select statement month"
+                      value={selectedMonth}
+                      disabled={availableMonths.length === 0}
+                      onChange={(e) => {
+                        const nextMonth = e.target.value;
+                        setSelectedMonth(nextMonth);
+                        setQueryMonth(nextMonth);
+                      }}
+                      className="h-9 px-2.5 rounded-lg border border-slate-200 bg-white text-xs font-semibold text-slate-800 disabled:opacity-60 cursor-pointer"
+                    >
+                      {availableMonths.length === 0 ? (
+                        <option value="">{isMr ? 'डेटा नाही' : 'No Months'}</option>
+                      ) : (
+                        availableMonths.map((m) => (
+                          <option key={m} value={m}>
+                            {formatMonthLabel(m)}
+                          </option>
+                        ))
+                      )}
+                    </select>
+                    <button
+                      type="button"
+                      disabled={!selectedMonthAgg || selectedMonthAgg.sourceType === 'NO_DATA'}
+                      onClick={handleDownloadMonthlyPdf}
+                      className="h-9 px-3 rounded-lg bg-[#0F1F3D] hover:bg-[#162B50] text-white text-xs font-semibold inline-flex items-center justify-center gap-1.5 whitespace-nowrap cursor-pointer disabled:opacity-40 transition-colors"
+                    >
+                      <FileDown className="w-3.5 h-3.5 text-[#DFC27D]" />
+                      <span>{isMr ? 'इन्सेंटिव्ह PDF' : 'Incentive PDF'}</span>
+                    </button>
+                  </div>
+                </section>
+
+                {/* Clean Segmented Toggle: Both (Salary + Incentive) | Incentive Only | Salary Only */}
+                <div className="inline-flex flex-wrap p-1 rounded-xl bg-white border border-slate-200/90 shadow-2xs gap-1">
+                  <button
+                    type="button"
+                    onClick={() => setStatementsSubView('both')}
+                    className={`min-h-[38px] px-3.5 rounded-lg text-xs font-semibold cursor-pointer transition-colors ${
+                      statementsSubView === 'both'
+                        ? 'bg-[#0F1F3D] text-white'
+                        : 'text-slate-600 hover:text-[#0F1F3D]'
+                    }`}
+                  >
+                    {isMr ? 'दोन्ही (पगार + इन्सेंटिव्ह)' : 'Both (Salary + Incentive)'}
+                  </button>
                   <button
                     type="button"
                     onClick={() => setStatementsSubView('incentives')}
@@ -2640,7 +2829,7 @@ export function EmployeePortal() {
                         : 'text-slate-600 hover:text-[#0F1F3D]'
                     }`}
                   >
-                    {isMr ? 'इन्सेंटिव्ह स्लिप' : 'Incentive Statements'}
+                    {isMr ? 'इन्सेंटिव्ह स्लिप' : 'Incentive Only'}
                   </button>
                   <button
                     type="button"
@@ -2651,7 +2840,7 @@ export function EmployeePortal() {
                         : 'text-slate-600 hover:text-[#0F1F3D]'
                     }`}
                   >
-                    <span>{isMr ? 'पगार स्लिप (Salary)' : 'Salary Slips'}</span>
+                    <span>{isMr ? 'पगार स्लिप (Salary)' : 'Salary Only'}</span>
                     {salarySlips.length > 0 && (
                       <span
                         className={`font-mono text-[11px] ${
@@ -2664,50 +2853,47 @@ export function EmployeePortal() {
                   </button>
                 </div>
 
-                {statementsSubView === 'salary' ? (
-                  <SalarySlipFullList
-                    slips={salarySlips}
-                    isMr={isMr}
-                    onRaiseQuery={handleRaiseSalarySlipQuery}
-                  />
-                ) : (
-                  <>
-                    <section className="bg-white border border-slate-200/90 rounded-2xl p-4 flex flex-col sm:flex-row sm:items-center justify-between gap-3 shadow-2xs">
-                      <div>
-                        <h2 className="text-sm sm:text-base font-semibold text-[#0F1F3D]">
-                          {t.statementsHeader}
-                        </h2>
-                        <p className="text-[11px] text-slate-500 mt-0.5">{t.statementsSub}</p>
-                      </div>
-                      <div className="grid grid-cols-2 sm:inline-flex items-center gap-1.5 p-1 rounded-xl bg-slate-100/90 border border-slate-200/80 shrink-0">
-                        <select
-                          aria-label="Select statement month"
-                          value={selectedMonth}
-                          disabled={availableMonths.length === 0}
-                          onChange={(e) => setSelectedMonth(e.target.value)}
-                          className="h-9 px-2.5 rounded-lg border border-slate-200 bg-white text-xs font-semibold text-slate-800 disabled:opacity-60"
-                        >
-                          {availableMonths.length === 0 ? (
-                            <option value="">{isMr ? 'डेटा नाही' : 'No Months'}</option>
-                          ) : (
-                            availableMonths.map((m) => (
-                              <option key={m} value={m}>
-                                {formatMonthLabel(m)}
-                              </option>
-                            ))
-                          )}
-                        </select>
-                        <button
-                          type="button"
-                          disabled={!selectedMonthAgg || selectedMonthAgg.sourceType === 'NO_DATA'}
-                          onClick={handleDownloadMonthlyPdf}
-                          className="h-9 px-3 rounded-lg bg-[#0F1F3D] hover:bg-[#162B50] text-white text-xs font-semibold inline-flex items-center justify-center gap-1.5 whitespace-nowrap cursor-pointer disabled:opacity-40 transition-colors"
-                        >
-                          <FileDown className="w-3.5 h-3.5 text-[#DFC27D]" />
-                          <span>{isMr ? 'PDF स्लिप' : 'PDF Slip'}</span>
-                        </button>
-                      </div>
-                    </section>
+                {/* SALARY DETAILS FOR SELECTED MONTH */}
+                {(statementsSubView === 'both' || statementsSubView === 'salary') && (
+                  <div className="space-y-3">
+                    {statementsSubView === 'both' && (
+                      <h3 className="text-xs font-bold uppercase tracking-wide text-[#9A7625] px-1">
+                        {selectedMonth
+                          ? isMr
+                            ? `पगार स्लिप · ${formatMonthLabel(selectedMonth)}`
+                            : `Monthly Salary Slip · ${formatMonthLabel(selectedMonth)}`
+                          : isMr
+                            ? 'पगार स्लिप'
+                            : 'Monthly Salary Slip'}
+                      </h3>
+                    )}
+                    <SalarySlipFullList
+                      slips={salarySlips}
+                      isMr={isMr}
+                      selectedMonth={selectedMonth}
+                      onSelectMonth={(mk) => {
+                        setSelectedMonth(mk);
+                        setQueryMonth(mk);
+                      }}
+                      onRaiseQuery={handleRaiseSalarySlipQuery}
+                    />
+                  </div>
+                )}
+
+                {/* INCENTIVE DETAILS FOR SELECTED MONTH */}
+                {(statementsSubView === 'both' || statementsSubView === 'incentives') && (
+                  <div className="space-y-4">
+                    {statementsSubView === 'both' && (
+                      <h3 className="text-xs font-bold uppercase tracking-wide text-[#9A7625] px-1 pt-1">
+                        {selectedMonth
+                          ? isMr
+                            ? `इन्सेंटिव्ह तपशील · ${formatMonthLabel(selectedMonth)}`
+                            : `Incentive Breakdown · ${formatMonthLabel(selectedMonth)}`
+                          : isMr
+                            ? 'इन्सेंटिव्ह तपशील'
+                            : 'Incentive Breakdown'}
+                      </h3>
+                    )}
 
                     {/* Monthly Incentive Statements */}
                     {monthMonthlyRecords.length > 0 && (
@@ -2780,7 +2966,7 @@ export function EmployeePortal() {
                         </div>
                       )}
                     </section>
-                  </>
+                  </div>
                 )}
               </PageTransition>
             )}

@@ -37,8 +37,68 @@ export function SalarySlipHomeCard({
   const [downloading, setDownloading] = useState(false);
   const [expanded, setExpanded] = useState(false);
 
-  const activeSlip = slip || allSlips[0] || null;
-  if (!activeSlip) return null;
+  const activeSlip = slip || null;
+
+  if (!activeSlip) {
+    if (!monthKey && allSlips.length === 0) return null;
+    return (
+      <section className="lg:col-span-12 bg-white border border-slate-200/90 rounded-2xl overflow-hidden shadow-2xs">
+        <div className="px-4 sm:px-5 py-4 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+          <div className="flex items-center gap-2.5 min-w-0">
+            <div className="w-9 h-9 rounded-xl bg-slate-100 text-slate-400 flex items-center justify-center shrink-0">
+              <ReceiptIndianRupee className="w-4 h-4" />
+            </div>
+            <div className="min-w-0">
+              <h2 className="text-sm font-bold text-[#0F1F3D] truncate">
+                {isMr ? 'मासिक पगार स्लिप (Monthly Salary Slip)' : 'Monthly Salary Slip'}
+                {monthKey ? ` · ${formatMonthLabel(monthKey)}` : ''}
+              </h2>
+              <p className="text-xs text-slate-500 mt-0.5">
+                {monthKey
+                  ? isMr
+                    ? `${formatMonthLabel(monthKey)} ची पगार स्लिप अद्याप प्रसिद्ध झालेली नाही.`
+                    : `No salary slip published for ${formatMonthLabel(monthKey)} yet.`
+                  : isMr
+                    ? 'अद्याप कोणतीही पगार स्लिप उपलब्ध नाही.'
+                    : 'No salary slip published yet.'}
+              </p>
+            </div>
+          </div>
+
+          {allSlips.length > 0 && (
+            <div className="flex flex-wrap items-center gap-2 shrink-0">
+              {onSelectMonth && (
+                <select
+                  aria-label={isMr ? 'पगार स्लिपचा महिना निवडा' : 'Jump to published salary slip month'}
+                  value=""
+                  onChange={(e) => {
+                    if (e.target.value) onSelectMonth(e.target.value);
+                  }}
+                  className="h-9 px-2.5 rounded-lg border border-slate-200 bg-slate-50 text-xs font-semibold text-[#0F1F3D] cursor-pointer"
+                >
+                  <option value="">
+                    {isMr ? 'उपलब्ध पगार स्लिप पहा...' : 'Jump to salary month...'}
+                  </option>
+                  {allSlips.map((s) => (
+                    <option key={s.slipId} value={s.monthKey}>
+                      {formatMonthLabel(s.monthKey)}
+                    </option>
+                  ))}
+                </select>
+              )}
+              <button
+                type="button"
+                onClick={onViewAllSlips}
+                className="min-h-[36px] px-3 rounded-lg border border-slate-200 text-xs font-semibold text-[#1E3A5F] hover:bg-slate-50 cursor-pointer"
+              >
+                {isMr ? `सर्व स्लिप्स (${allSlips.length})` : `All Slips (${allSlips.length})`}
+              </button>
+            </div>
+          )}
+        </div>
+      </section>
+    );
+  }
 
   const displayMonthKey = activeSlip.monthKey || monthKey;
   const earnings = getSalarySlipEarningBreakdown(activeSlip, isMr ? 'mr' : 'en');
@@ -272,25 +332,79 @@ export function SalarySlipHomeCard({
 interface FullListProps {
   slips: SalarySlip[];
   isMr: boolean;
+  selectedMonth?: string;
+  onSelectMonth?: (monthKey: string) => void;
   onRaiseQuery?: (slip: SalarySlip) => void;
 }
 
-export function SalarySlipFullList({ slips, isMr, onRaiseQuery }: FullListProps) {
-  const [expandedId, setExpandedId] = useState<string | null>(slips[0]?.slipId || null);
+export function SalarySlipFullList({
+  slips,
+  isMr,
+  selectedMonth,
+  onSelectMonth,
+  onRaiseQuery,
+}: FullListProps) {
+  const [showAllMonths, setShowAllMonths] = useState(false);
+  const visibleSlips =
+    selectedMonth && !showAllMonths
+      ? slips.filter((s) => s.monthKey === selectedMonth)
+      : slips;
+
+  const [expandedId, setExpandedId] = useState<string | null>(
+    visibleSlips[0]?.slipId || slips[0]?.slipId || null,
+  );
   const [downloadingId, setDownloadingId] = useState<string | null>(null);
 
-  if (slips.length === 0) {
+  React.useEffect(() => {
+    setShowAllMonths(false);
+  }, [selectedMonth]);
+
+  React.useEffect(() => {
+    if (visibleSlips.length > 0) {
+      setExpandedId(visibleSlips[0].slipId);
+    }
+  }, [selectedMonth, showAllMonths, visibleSlips.length]);
+
+  if (visibleSlips.length === 0) {
     return (
-      <div className="bg-white border border-slate-200/90 rounded-2xl p-8 text-center space-y-1.5">
+      <div className="bg-white border border-slate-200/90 rounded-2xl p-8 text-center space-y-2.5">
         <ReceiptIndianRupee className="w-7 h-7 text-slate-300 mx-auto" />
         <p className="text-sm font-semibold text-slate-700">
-          {isMr ? 'अद्याप कोणतीही पगार स्लिप उपलब्ध नाही' : 'No monthly salary slips available yet'}
+          {selectedMonth
+            ? isMr
+              ? `${formatMonthLabel(selectedMonth)} ची पगार स्लिप उपलब्ध नाही`
+              : `No salary slip available for ${formatMonthLabel(selectedMonth)}`
+            : isMr
+              ? 'अद्याप कोणतीही पगार स्लिप उपलब्ध नाही'
+              : 'No monthly salary slips available yet'}
         </p>
         <p className="text-xs text-slate-500">
           {isMr
-            ? 'Admin ने मासिक पगार स्लिप प्रसिद्ध केल्यावर येथे PDF डाउनलोडसाठी दिसतील.'
-            : 'Once Accounts publishes monthly salary slips for visible periods, they will appear here for PDF download.'}
+            ? 'Admin ने मासिक पगार स्लिप प्रसिद्ध केल्यावर येथे संपूर्ण तपशील व PDF डाउनलोडसाठी दिसेल.'
+            : 'Once Accounts publishes a monthly salary slip for this period, it will appear here for PDF download.'}
         </p>
+        {selectedMonth && slips.length > 0 && (
+          <div className="pt-1 flex flex-wrap items-center justify-center gap-2">
+            <button
+              type="button"
+              onClick={() => setShowAllMonths(true)}
+              className="min-h-[38px] px-3.5 rounded-xl bg-[#0F1F3D] hover:bg-[#162B50] text-white text-xs font-semibold cursor-pointer"
+            >
+              {isMr ? `सर्व महिन्यांच्या स्लिप्स पहा (${slips.length})` : `Show All Months (${slips.length})`}
+            </button>
+            {onSelectMonth && slips[0] && (
+              <button
+                type="button"
+                onClick={() => onSelectMonth(slips[0].monthKey)}
+                className="min-h-[38px] px-3.5 rounded-xl border border-slate-200 bg-slate-50 hover:bg-slate-100 text-[#0F1F3D] text-xs font-semibold cursor-pointer"
+              >
+                {isMr
+                  ? `${formatMonthLabel(slips[0].monthKey)} वर जा`
+                  : `View ${formatMonthLabel(slips[0].monthKey)}`}
+              </button>
+            )}
+          </div>
+        )}
       </div>
     );
   }
@@ -306,7 +420,33 @@ export function SalarySlipFullList({ slips, isMr, onRaiseQuery }: FullListProps)
 
   return (
     <div className="space-y-3.5">
-      {slips.map((slip) => {
+      {selectedMonth && slips.length > 1 && (
+        <div className="flex items-center justify-between gap-2 px-1">
+          <p className="text-xs text-slate-500">
+            {showAllMonths
+              ? isMr
+                ? `सर्व ${slips.length} महिन्यांच्या पगार स्लिप्स दाखवत आहे`
+                : `Showing all ${slips.length} monthly salary slips`
+              : isMr
+                ? `${formatMonthLabel(selectedMonth)} ची पगार स्लिप`
+                : `Salary slip for ${formatMonthLabel(selectedMonth)}`}
+          </p>
+          <button
+            type="button"
+            onClick={() => setShowAllMonths((prev) => !prev)}
+            className="text-xs font-semibold text-[#1E3A5F] hover:underline cursor-pointer"
+          >
+            {showAllMonths
+              ? isMr
+                ? `फक्त ${formatMonthLabel(selectedMonth)} पहा`
+                : `Only ${formatMonthLabel(selectedMonth)}`
+              : isMr
+                ? `सर्व महिने पहा (${slips.length})`
+                : `Show All Months (${slips.length})`}
+          </button>
+        </div>
+      )}
+      {visibleSlips.map((slip) => {
         const isOpen = expandedId === slip.slipId;
         const earnings = getSalarySlipEarningBreakdown(slip, isMr ? 'mr' : 'en');
         const deductions = getSalarySlipDeductionBreakdown(slip, isMr ? 'mr' : 'en');

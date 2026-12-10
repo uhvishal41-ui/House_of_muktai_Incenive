@@ -8568,6 +8568,96 @@ test('104. parseSalarySheetRows excludeCommissionFromSalary keeps Salary pure an
   assert.ok(publishCallIdx > 0 && slipBatchIdx > publishCallIdx, 'removeCommissionFromSalarySlipsBatch must publish incentives before zeroing salary_slips');
 });
 
+// =========================================================================
+// TEST 105: Employee Portal Top Month Selector Strictly Scopes Both Salary & Incentive
+// =========================================================================
+test('105. Employee Portal top month selector strictly scopes daily/monthly incentives and salary slips to selectedMonth with zero cross-month leakage', async () => {
+  const { computeEmployeeDailyIncentiveMetric } = await import('../src/lib/employeeDashboardMetrics.ts');
+
+  const decDailyRecord = {
+    recordId: 'daily_dec_1',
+    batchId: 'batch_dec',
+    importType: 'DAILY' as const,
+    status: 'PUBLISHED' as const,
+    employeeId: 'EMP001',
+    authUid: 'uid_1',
+    employeeName: 'Ramesh Patil',
+    branchId: 'BEED',
+    branchName: 'BEED',
+    monthKey: '2026-12',
+    businessDate: '2026-12-05',
+    periodStart: '2026-12-05',
+    periodEnd: '2026-12-05',
+    component1Label: 'Sale Incentive',
+    component1Paise: 45000,
+    component2Label: 'Bonus',
+    component2Paise: 0,
+    component3Label: 'Extra',
+    component3Paise: 0,
+    totalPaise: 45000,
+    remarks: '',
+    version: 1,
+    publishedByEmail: 'uhvishal41@gmail.com',
+    publishedAt: '2026-12-05T10:00:00.000Z',
+    updatedAt: '2026-12-05T10:00:00.000Z',
+  };
+
+  // Selecting Nov 2026 (which has no daily records) must NOT leak Dec 2026 daily record
+  const novMetric = computeEmployeeDailyIncentiveMetric({
+    incentives: [decDailyRecord],
+    employeeId: 'EMP001',
+    selectedMonth: '2026-11',
+    todayIso: '2026-12-09',
+  });
+  assert.equal(novMetric.hasDailyRecord, false, 'Nov 2026 must not leak Dec 2026 daily incentive');
+  assert.equal(novMetric.amountPaise, 0);
+  assert.equal(novMetric.dateIso, null);
+
+  // Selecting Dec 2026 picks Dec 2026 daily record cleanly
+  const decMetric = computeEmployeeDailyIncentiveMetric({
+    incentives: [decDailyRecord],
+    employeeId: 'EMP001',
+    selectedMonth: '2026-12',
+    todayIso: '2026-12-09',
+  });
+  assert.equal(decMetric.hasDailyRecord, true);
+  assert.equal(decMetric.amountPaise, 45000);
+  assert.equal(decMetric.dateIso, '2026-12-05');
+
+  // Verify SalarySlipSection has zero cross-month fallback and supports selectedMonth filtering
+  const salarySlipSrc = fs.readFileSync(
+    path.resolve(process.cwd(), 'src/components/staff/SalarySlipSection.tsx'),
+    'utf-8',
+  );
+  assert.equal(
+    salarySlipSrc.includes('slip || allSlips[0]'),
+    false,
+    'SalarySlipHomeCard must never fall back to another month slip when selectedMonth has no slip',
+  );
+  assert.ok(
+    salarySlipSrc.includes('selectedMonth?: string'),
+    'SalarySlipFullList must accept selectedMonth filter prop',
+  );
+
+  // Verify EmployeePortal displays combined selected-month summary and unified Statements both-view
+  const portalSrc = fs.readFileSync(
+    path.resolve(process.cwd(), 'src/components/staff/EmployeePortal.tsx'),
+    'utf-8',
+  );
+  assert.ok(
+    portalSrc.includes('data-testid="employee-selected-month-summary"'),
+    'EmployeePortal must display selected-month summary strip showing both Net Salary and Incentive under top month selector',
+  );
+  assert.ok(
+    portalSrc.includes("useState<StatementsSubView>('both')"),
+    'EmployeePortal Statements tab must default to showing BOTH Salary and Incentive for the selected month',
+  );
+  assert.ok(
+    portalSrc.includes('selectedMonthLatestRecord'),
+    'EmployeePortal must scope latest incentive record strictly to selectedMonth',
+  );
+});
+
 
 
 

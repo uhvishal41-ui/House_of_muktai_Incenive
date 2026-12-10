@@ -228,7 +228,18 @@ export function computeEmployeeDailyIncentiveMetric(params: {
       })
     : dailyRecords;
 
-  const pool = monthDaily.length > 0 ? monthDaily : dailyRecords;
+  const pool = params.selectedMonth ? monthDaily : dailyRecords;
+  if (pool.length === 0) {
+    return {
+      amountPaise: 0,
+      saleAmtPaise: 0,
+      dateIso: null,
+      shortDateLabel: null,
+      isToday: false,
+      hasDailyRecord: false,
+      recordCountOnDate: 0,
+    };
+  }
 
   // Prefer today's IST date when present in the active pool
   const todayMatches = pool.filter((rec) => normalizeRecordPeriod(rec).periodStart === params.todayIso);
