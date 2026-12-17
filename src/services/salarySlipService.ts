@@ -444,6 +444,37 @@ export function subscribeOwnSalarySlips(
   };
 }
 
+/**
+ * Active Employee ONLY: Direct single-document real-time listener for the selected month's
+ * exact deterministic salary slip (`salary_slips/{monthKey}__{employeeId}`).
+ * Uses `allow get` directly — requires ZERO composite indexes and works even if `authUid` on the slip
+ * was blank/stale when uploaded or if a collection list query transiently errors.
+ */
+export function subscribeOwnSalarySlipForMonth(
+  monthKey: string,
+  employeeId: string | undefined,
+  onData: (slip: SalarySlip | null) => void,
+): Unsubscribe {
+  const cleanMonth = (monthKey || '').trim();
+  const cleanEmpId = (employeeId || '').trim();
+  if (!VALID_MONTH_KEY_RE.test(cleanMonth) || !cleanEmpId) {
+    onData(null);
+    return () => {};
+  }
+  const slipId = buildSalarySlipId(cleanMonth, cleanEmpId);
+  const ref = doc(db, 'salary_slips', slipId);
+  return onSnapshot(
+    ref,
+    (snap) => {
+      onData(snap.exists() ? (snap.data() as SalarySlip) : null);
+    },
+    () => {
+      // Gracefully return null if the month is hidden by Admin visibility or not published yet
+      onData(null);
+    },
+  );
+}
+
 export interface PublishSalarySlipsResult {
   slipsPublished: number;
   departmentsSynced: number;

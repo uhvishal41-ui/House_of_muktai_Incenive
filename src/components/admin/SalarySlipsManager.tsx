@@ -10,6 +10,7 @@ import {
   Download,
   Edit3,
   ExternalLink,
+  Eye,
   FileDown,
   FileSpreadsheet,
   Landmark,
@@ -30,7 +31,10 @@ import {
 } from 'lucide-react';
 import { useAuth } from '../../context/AuthContext';
 import { getShareableStaffAppUrl } from '../../lib/companyBrand';
-import { OFFICIAL_DEPARTMENTS } from '../../lib/departmentLeaderboardEngine';
+import {
+  isSalarySlipMonthVisibleToEmployees,
+  OFFICIAL_DEPARTMENTS,
+} from '../../lib/departmentLeaderboardEngine';
 import {
   formatINRFromPaise,
   formatMonthLabel,
@@ -77,7 +81,10 @@ import {
   publishSalarySlipsBatch,
   removeCommissionFromSalarySlipsBatch,
 } from '../../services/salarySlipService';
-import { DEFAULT_PORTAL_VISIBILITY } from '../../services/departmentVisibilityService';
+import {
+  DEFAULT_PORTAL_VISIBILITY,
+  enableSalarySlipMonthVisibility,
+} from '../../services/departmentVisibilityService';
 import {
   MissingSalaryEmployeeModal,
   type MissingEmployeeActionMode,
@@ -233,6 +240,7 @@ export function SalarySlipsManager({
   const [bulkDeletingBusy, setBulkDeletingBusy] = useState(false);
   const [confirmRemoveCommissionOpen, setConfirmRemoveCommissionOpen] = useState(false);
   const [removingCommissionBusy, setRemovingCommissionBusy] = useState(false);
+  const [enablingVisibilityBusy, setEnablingVisibilityBusy] = useState(false);
   const [commissionActionMode, setCommissionActionMode] = useState<'MOVE_TO_INCENTIVE' | 'DEDUCT_ONLY'>(
     'MOVE_TO_INCENTIVE',
   );
@@ -275,6 +283,59 @@ export function SalarySlipsManager({
       { gross: 0, ded: 0, net: 0 },
     );
   }, [filteredSlips]);
+
+  const hiddenFilteredMonths = useMemo(() => {
+    const months = new Set<string>();
+    for (const s of filteredSlips) {
+      if (
+        s.employeeVisible === false ||
+        !isSalarySlipMonthVisibleToEmployees(s.monthKey, visibilitySettings)
+      ) {
+        months.add(s.monthKey);
+      }
+    }
+    return Array.from(months).sort((a, b) => b.localeCompare(a));
+  }, [filteredSlips, visibilitySettings]);
+
+  const hiddenFilteredSlipsCount = useMemo(
+    () =>
+      filteredSlips.filter(
+        (s) =>
+          s.employeeVisible === false ||
+          !isSalarySlipMonthVisibleToEmployees(s.monthKey, visibilitySettings),
+      ).length,
+    [filteredSlips, visibilitySettings],
+  );
+
+  const handleEnableHiddenMonthsVisibility = async () => {
+    if (hiddenFilteredMonths.length === 0) return;
+    setEnablingVisibilityBusy(true);
+    setFeedback(null);
+    try {
+      let currentVis = visibilitySettings || DEFAULT_PORTAL_VISIBILITY;
+      let totalSynced = 0;
+      for (const mk of hiddenFilteredMonths) {
+        const res = await enableSalarySlipMonthVisibility(mk, currentVis);
+        currentVis = res.settings;
+        totalSynced += res.documentsUpdated;
+      }
+      setFeedback({
+        type: 'ok',
+        text: `Enabled Employee Portal salary visibility for ${hiddenFilteredMonths.map((m) => formatMonthLabel(m)).join(', ')} (${totalSynced} record(s) synced). Employees can now view their salary slips immediately.`,
+      });
+      await onRefresh();
+    } catch (err) {
+      setFeedback({
+        type: 'err',
+        text:
+          err instanceof Error
+            ? err.message
+            : 'Could not enable salary slip visibility for staff.',
+      });
+    } finally {
+      setEnablingVisibilityBusy(false);
+    }
+  };
 
   const [zipProgress, setZipProgress] = useState<{ done: number; total: number } | null>(null);
   const [whatsAppModalOpen, setWhatsAppModalOpen] = useState(false);
@@ -933,9 +994,12 @@ export function SalarySlipsManager({
         res.syncWarnings.length > 0
           ? ` Note: ${res.syncWarnings.slice(0, 2).join(' ')}`
           : '';
+      const hiddenByVisNote = !isSalarySlipMonthVisibleToEmployees(uploadMonth, visibilitySettings)
+        ? ` Note: ${formatMonthLabel(uploadMonth)} is currently hidden by Month Visibility (Payment Slip Months) — click "Make Visible to Staff" below so employees can see it.`
+        : '';
       setFeedback({
         type: 'ok',
-        text: `Published ${res.slipsPublished} monthly salary slip(s) cleanly.${syncParts.length ? ` ${syncParts.join(' · ')}.` : ''}${warningSuffix}`,
+        text: `Published ${res.slipsPublished} monthly salary slip(s) cleanly.${syncParts.length ? ` ${syncParts.join(' · ')}.` : ''}${warningSuffix}${hiddenByVisNote}`,
       });
       await onRefresh();
     } catch (err) {
@@ -1919,6 +1983,37 @@ export function SalarySlipsManager({
             )}
           </div>
         </div>
+
+        {/* Prominent 1-Click Staff Visibility Repair Banner when any filtered salary slips are hidden */}
+        {hiddenFilteredSlipsCount > 0 && hiddenFilteredMonths.length > 0 && (
+          <div className="px-4 py-3 bg-amber-50 border-b border-amber-200 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+            <div className="flex items-start gap-2.5 text-xs text-amber-950">
+              <AlertTriangle className="w-4 h-4 text-amber-700 shrink-0 mt-0.5" />
+              <div>
+                <p className="font-bold">
+                  {hiddenFilteredSlipsCount} salary slip(s) ({hiddenFilteredMonths.map((m) => formatMonthLabel(m)).join(', ')}) are currently HIDDEN in the Employee Portal
+                </p>
+                <p className="text-[11px] text-amber-900 mt-0.5">
+                  Staff cannot view these salary slips until Payment Slip visibility is enabled for{' '}
+                  {hiddenFilteredMonths.map((m) => formatMonthLabel(m)).join(', ')}.
+                </p>
+              </div>
+            </div>
+            <button
+              type="button"
+              disabled={enablingVisibilityBusy}
+              onClick={() => void handleEnableHiddenMonthsVisibility()}
+              className="h-9 px-3.5 rounded-lg bg-[#0F1F3D] hover:bg-[#162B50] text-white text-xs font-semibold inline-flex items-center justify-center gap-1.5 whitespace-nowrap cursor-pointer disabled:opacity-50 shrink-0"
+            >
+              <Eye className="w-3.5 h-3.5 text-[#DFC27D]" />
+              <span>
+                {enablingVisibilityBusy
+                  ? 'Enabling for Staff...'
+                  : `Make ${hiddenFilteredMonths.map((m) => formatMonthLabel(m)).join(', ')} Visible to Staff`}
+              </span>
+            </button>
+          </div>
+        )}
 
         {/* Inline 1-Click Move Commission -> Incentive / Deduct Commission Confirmation Bar */}
         {confirmRemoveCommissionOpen && filteredSlipsWithCommission.length > 0 && (

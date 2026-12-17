@@ -6,18 +6,27 @@ import {
   onSnapshot,
   query,
   setDoc,
+  updateDoc,
   where,
   writeBatch,
   type Unsubscribe,
 } from 'firebase/firestore';
-import { auth, db, handleFirestoreError, OperationType } from '../lib/firebase';
+import {
+  auth,
+  db,
+  handleFirestoreError,
+  invalidateFirestoreCacheKeys,
+  OperationType,
+} from '../lib/firebase';
 import {
   buildDepartmentLeaderboardId,
   buildEmployeeRankId,
   computeDepartmentLeaderboardsAndRanks,
+  DEFAULT_MANDATORY_CONTACT_EMPLOYEE_CODES,
   getDepartmentById,
   isMonthVisibleToEmployees,
   isSalarySlipMonthVisibleToEmployees,
+  normalizeMandatoryContactCodes,
 } from '../lib/departmentLeaderboardEngine';
 import { buildBirthdayProfileFromEmployee } from '../lib/birthdayEngine';
 import { buildActiveAuthUidRecord } from '../lib/employeeRecordHelpers';
@@ -40,6 +49,7 @@ export const DEFAULT_PORTAL_VISIBILITY: PortalVisibilitySettings = {
   visibleMonths: [],
   salarySlipMode: 'ALL',
   salarySlipVisibleMonths: [],
+  mandatoryContactEmployeeCodes: [...DEFAULT_MANDATORY_CONTACT_EMPLOYEE_CODES],
   updatedByEmail: '',
   updatedAt: '',
 };
@@ -94,12 +104,17 @@ function normalizeVisibilityDoc(data: Partial<PortalVisibilitySettings>): Portal
     : data.salarySlipMode
       ? []
       : visibleMonths;
+  const mandatoryContactEmployeeCodes =
+    data.mandatoryContactEmployeeCodes !== undefined
+      ? normalizeMandatoryContactCodes(data.mandatoryContactEmployeeCodes)
+      : [...DEFAULT_MANDATORY_CONTACT_EMPLOYEE_CODES];
   return {
     settingId: 'visibility',
     mode,
     visibleMonths,
     salarySlipMode,
     salarySlipVisibleMonths,
+    mandatoryContactEmployeeCodes,
     updatedByEmail: data.updatedByEmail || '',
     updatedAt: data.updatedAt || '',
   };
@@ -236,6 +251,7 @@ export async function savePortalVisibilitySettings(params: {
   visibleMonths: string[];
   salarySlipMode?: VisibilityMode;
   salarySlipVisibleMonths?: string[];
+  mandatoryContactEmployeeCodes?: string[];
 }): Promise<SaveVisibilityResult> {
   const actor = requireActor();
   const now = new Date().toISOString();
@@ -266,12 +282,20 @@ export async function savePortalVisibilitySettings(params: {
         ? []
         : normalizedIncentiveMonths;
 
+  let preservedMandatoryCodes = params.mandatoryContactEmployeeCodes;
+  if (preservedMandatoryCodes === undefined) {
+    const existingSettings = await fetchPortalVisibilitySettings();
+    preservedMandatoryCodes = existingSettings.mandatoryContactEmployeeCodes;
+  }
+  const normalizedMandatoryCodes = normalizeMandatoryContactCodes(preservedMandatoryCodes);
+
   const nextSettings: PortalVisibilitySettings = {
     settingId: 'visibility',
     mode: nextIncentiveMode,
     visibleMonths: normalizedIncentiveMonths,
     salarySlipMode: nextSalarySlipMode,
     salarySlipVisibleMonths: normalizedSalarySlipMonths,
+    mandatoryContactEmployeeCodes: normalizedMandatoryCodes,
     updatedByEmail: actor.email,
     updatedAt: now,
   };
@@ -289,7 +313,11 @@ export async function savePortalVisibilitySettings(params: {
       VISIBILITY_SCOPED_COLLECTIONS.map((colName) => getDocs(collection(db, colName))),
     );
 
-    const pendingUpdates: Array<{ ref: ReturnType<typeof doc>; employeeVisible: boolean }> = [];
+    const pendingUpdates: Array<{
+      colName: (typeof VISIBILITY_SCOPED_COLLECTIONS)[number];
+      ref: ReturnType<typeof doc>;
+      employeeVisible: boolean;
+    }> = [];
     for (let idx = 0; idx < snaps.length; idx += 1) {
       const colName = VISIBILITY_SCOPED_COLLECTIONS[idx];
       const snap = snaps[idx];
@@ -306,23 +334,65 @@ export async function savePortalVisibilitySettings(params: {
                 )
               : isMonthVisibleToEmployees(monthKey, nextSettings);
         if (data.employeeVisible !== shouldBeVisible) {
-          pendingUpdates.push({ ref: d.ref, employeeVisible: shouldBeVisible });
+          pendingUpdates.push({ colName, ref: d.ref, employeeVisible: shouldBeVisible });
         }
       }
     }
 
-    for (let i = 0; i < pendingUpdates.length; i += 380) {
-      const wb = writeBatch(db);
-      for (const op of pendingUpdates.slice(i, i + 380)) {
-        wb.update(op.ref, { employeeVisible: op.employeeVisible });
-      }
-      await wb.commit();
+    // Commit in safe 15-doc mini-batches (with up to 4 concurrent batches) + per-doc fallback
+    // so large updates never hit Firestore security-rule batch lookup limits or stall on a single legacy doc.
+    const MINI_BATCH = 15;
+    const CONCURRENCY = 4;
+    const chunks: Array<typeof pendingUpdates> = [];
+    for (let i = 0; i < pendingUpdates.length; i += MINI_BATCH) {
+      chunks.push(pendingUpdates.slice(i, i + MINI_BATCH));
+    }
+
+    let actuallyUpdatedCount = 0;
+    for (let c = 0; c < chunks.length; c += CONCURRENCY) {
+      const wave = chunks.slice(c, c + CONCURRENCY);
+      await Promise.all(
+        wave.map(async (chunk) => {
+          const wb = writeBatch(db);
+          for (const op of chunk) {
+            wb.update(op.ref, { employeeVisible: op.employeeVisible });
+          }
+          try {
+            await wb.commit();
+            actuallyUpdatedCount += chunk.length;
+          } catch {
+            // Isolate individual docs so 1 legacy/invalid doc never blocks updating all remaining records
+            for (const op of chunk) {
+              try {
+                const singleWb = writeBatch(db);
+                singleWb.update(op.ref, { employeeVisible: op.employeeVisible });
+                await singleWb.commit();
+                actuallyUpdatedCount += 1;
+              } catch (singleErr) {
+                console.warn(
+                  `[visibility] Skipped ${op.colName}/${op.ref.id} employeeVisible=${String(op.employeeVisible)}:`,
+                  singleErr,
+                );
+              }
+            }
+          }
+        }),
+      );
     }
 
     // Whenever either gate is SELECTED, write portal_settings AFTER stamping docs so zero race window exists
     if (!bothRelaxedToAll) {
       await setDoc(doc(db, 'portal_settings', 'visibility'), nextSettings);
     }
+
+    invalidateFirestoreCacheKeys(
+      'salary_slips',
+      'published_incentives',
+      'monthly_summaries',
+      'payout_records',
+      'incentive_adjustments',
+      'sales_targets',
+    );
 
     const incDesc =
       nextIncentiveMode === 'ALL'
@@ -337,7 +407,7 @@ export async function savePortalVisibilitySettings(params: {
           ? 'NONE (hidden)'
           : normalizedSalarySlipMonths.join(', ');
 
-    const summaryText = `Updated employee month visibility — Incentives: ${incDesc} | Payment Slips: ${slipDesc} (${pendingUpdates.length} records synced).`;
+    const summaryText = `Updated employee month visibility — Incentives: ${incDesc} | Payment Slips: ${slipDesc} (${actuallyUpdatedCount} records synced).`;
 
     await writeVisibilityAuditLog({
       action: 'UPDATE_MONTH_VISIBILITY',
@@ -348,11 +418,93 @@ export async function savePortalVisibilitySettings(params: {
 
     return {
       settings: nextSettings,
-      documentsUpdated: pendingUpdates.length,
+      documentsUpdated: actuallyUpdatedCount,
     };
   } catch (error) {
     handleFirestoreError(error, OperationType.WRITE, 'portal_settings/visibility');
   }
+}
+
+/**
+ * Super Admin / Main Owner:
+ * Updates the list of employee codes (default `['3066']`) whose active employees
+ * must fill/confirm their Mobile Number & Residential Address upon login.
+ */
+export async function saveMandatoryContactEmployeeCodes(
+  rawCodes: readonly string[] | string,
+): Promise<PortalVisibilitySettings> {
+  const actor = requireActor();
+  const now = new Date().toISOString();
+  const cleanCodes = normalizeMandatoryContactCodes(rawCodes);
+  const ref = doc(db, 'portal_settings', 'visibility');
+
+  try {
+    const snap = await getDoc(ref);
+    let nextSettings: PortalVisibilitySettings;
+    if (snap.exists()) {
+      await updateDoc(ref, {
+        mandatoryContactEmployeeCodes: cleanCodes,
+        updatedByEmail: actor.email,
+        updatedAt: now,
+      });
+      nextSettings = normalizeVisibilityDoc({
+        ...(snap.data() as Partial<PortalVisibilitySettings>),
+        mandatoryContactEmployeeCodes: cleanCodes,
+        updatedByEmail: actor.email,
+        updatedAt: now,
+      });
+    } else {
+      nextSettings = {
+        ...DEFAULT_PORTAL_VISIBILITY,
+        mandatoryContactEmployeeCodes: cleanCodes,
+        updatedByEmail: actor.email,
+        updatedAt: now,
+      };
+      await setDoc(ref, nextSettings);
+    }
+
+    await writeVisibilityAuditLog({
+      action: 'UPDATE_MANDATORY_CONTACT_CODES',
+      targetType: 'portal_settings',
+      targetId: 'visibility',
+      summary: `Updated mandatory Mobile & Address login employee codes (${cleanCodes.length}): ${cleanCodes.join(', ') || 'NONE'}.`,
+    });
+
+    return nextSettings;
+  } catch (error) {
+    handleFirestoreError(error, OperationType.WRITE, 'portal_settings/visibility');
+  }
+}
+
+/**
+ * 1-Click Admin helper: Ensures `monthKey` (e.g. `2026-11`) is visible to employees
+ * for Monthly Salary Slips by updating `portal_settings/visibility` (if restricted)
+ * and stamping `employeeVisible: true` across that month's slips.
+ */
+export async function enableSalarySlipMonthVisibility(
+  monthKey: string,
+  currentSettings?: PortalVisibilitySettings | null,
+): Promise<SaveVisibilityResult> {
+  const cleanMonth = monthKey.trim();
+  const base = currentSettings || (await fetchPortalVisibilitySettings());
+  const currentSlipMode: VisibilityMode = base.salarySlipMode ?? base.mode ?? 'ALL';
+  const currentSlipMonths = Array.isArray(base.salarySlipVisibleMonths)
+    ? base.salarySlipVisibleMonths
+    : base.salarySlipMode
+      ? []
+      : base.visibleMonths || [];
+
+  const nextSlipMonths =
+    currentSlipMode === 'SELECTED'
+      ? Array.from(new Set([...currentSlipMonths, cleanMonth])).sort((a, b) => b.localeCompare(a))
+      : currentSlipMonths;
+
+  return savePortalVisibilitySettings({
+    mode: base.mode || 'ALL',
+    visibleMonths: base.visibleMonths || [],
+    salarySlipMode: currentSlipMode,
+    salarySlipVisibleMonths: nextSlipMonths,
+  });
 }
 
 // =========================================================================

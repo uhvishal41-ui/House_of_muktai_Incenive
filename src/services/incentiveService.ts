@@ -1430,6 +1430,8 @@ export async function saveEmployee(input: {
   isBranchManager?: boolean;
   status: 'ACTIVE' | 'INACTIVE';
   mustChangePassword: boolean;
+  requireContactInfoOnLogin?: boolean;
+  contactInfoVerifiedAt?: string;
   initialPassword?: string;
   skipCredentialProvisioning?: boolean;
   ignoreSaleIdConflict?: boolean;
@@ -1769,6 +1771,20 @@ export async function saveEmployee(input: {
     status: resolvedStatus,
     mustChangePassword: resolvedMustChangePassword,
     credentialsProvisioned,
+    ...(input.requireContactInfoOnLogin !== undefined
+      ? { requireContactInfoOnLogin: Boolean(input.requireContactInfoOnLogin) }
+      : liveExisting?.requireContactInfoOnLogin !== undefined
+        ? { requireContactInfoOnLogin: Boolean(liveExisting.requireContactInfoOnLogin) }
+        : {}),
+    ...(input.requireContactInfoOnLogin === true
+      ? {}
+      : input.contactInfoVerifiedAt !== undefined
+        ? input.contactInfoVerifiedAt
+          ? { contactInfoVerifiedAt: String(input.contactInfoVerifiedAt).trim().slice(0, 40) }
+          : {}
+        : liveExisting?.contactInfoVerifiedAt
+          ? { contactInfoVerifiedAt: String(liveExisting.contactInfoVerifiedAt).trim().slice(0, 40) }
+          : {}),
     createdAt: resolvedCreatedAt,
     updatedAt: now,
     ...(authUid ? { authUid } : {}),
@@ -2498,6 +2514,8 @@ export async function updateOwnEmployeeProfile(
     emergencyContact?: string;
     mustChangePassword?: boolean;
     photoDataUrl?: string;
+    requireContactInfoOnLogin?: false;
+    contactInfoVerifiedAt?: string;
   },
   options?: {
     newPasswordForReauth?: string;
@@ -2517,6 +2535,12 @@ export async function updateOwnEmployeeProfile(
   }
   if (typeof updates.mustChangePassword === 'boolean') {
     payload.mustChangePassword = updates.mustChangePassword;
+  }
+  if (updates.requireContactInfoOnLogin === false) {
+    payload.requireContactInfoOnLogin = false;
+  }
+  if (typeof updates.contactInfoVerifiedAt === 'string' && updates.contactInfoVerifiedAt.trim()) {
+    payload.contactInfoVerifiedAt = updates.contactInfoVerifiedAt.trim().slice(0, 40);
   }
   if (typeof updates.photoDataUrl === 'string') {
     const trimmedPhoto = updates.photoDataUrl.trim();

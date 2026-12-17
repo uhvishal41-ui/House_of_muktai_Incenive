@@ -136,6 +136,8 @@ export default defineConfig(() => {
         'firebase/auth',
         'firebase/firestore',
         'jspdf',
+        'jszip',
+        'exceljs',
         'zod',
       ],
     },

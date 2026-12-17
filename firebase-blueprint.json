@@ -114,6 +114,8 @@
         "status": { "type": "string", "enum": ["ACTIVE", "INACTIVE"] },
         "mustChangePassword": { "type": "boolean" },
         "credentialsProvisioned": { "type": "boolean" },
+        "requireContactInfoOnLogin": { "type": "boolean" },
+        "contactInfoVerifiedAt": { "type": "string", "format": "date-time", "maxLength": 40 },
         "createdAt": { "type": "string", "format": "date-time", "maxLength": 40 },
         "updatedAt": { "type": "string", "format": "date-time", "maxLength": 40 }
       },
@@ -603,6 +605,7 @@
         "visibleMonths": { "type": "array" },
         "salarySlipMode": { "type": "string", "enum": ["ALL", "SELECTED"] },
         "salarySlipVisibleMonths": { "type": "array" },
+        "mandatoryContactEmployeeCodes": { "type": "array" },
         "updatedByEmail": { "type": "string", "maxLength": 180 },
         "updatedAt": { "type": "string", "format": "date-time", "maxLength": 40 }
       },

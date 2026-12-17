@@ -529,6 +529,26 @@ export function ExcelImportWorkflow({
     e.target.value = '';
   };
 
+  const handleLoadAttachedDecSheet = async () => {
+    setBusy(true);
+    setFeedback(null);
+    try {
+      const res = await fetch('/assets/aistudio/10.11.12_9e6eeeac.csv');
+      if (!res.ok) {
+        throw new Error('Could not load the attached 10–13 Dec 2026 incentive sheet.');
+      }
+      const csvText = await res.text();
+      const file = new File([csvText], '10.11.12_Dec_2026.csv', { type: 'text/csv' });
+      await processUploadedFile(file);
+    } catch (err) {
+      setFeedback({
+        type: 'err',
+        text: err instanceof Error ? err.message : 'Unable to load 10–13 Dec 2026 CSV sheet.',
+      });
+      setBusy(false);
+    }
+  };
+
   const handleDragEnter = (e: React.DragEvent<HTMLDivElement>) => {
     e.preventDefault();
     e.stopPropagation();
@@ -998,10 +1018,20 @@ export function ExcelImportWorkflow({
               Incentive Excel Upload
             </h2>
             <p className="text-xs text-slate-500 mt-0.5">
-              Each row uploads strictly by its <strong className="text-slate-700">Date</strong> column in your incentive template (.xlsx or .csv)
+              Supports standard templates &amp; ERP Pivot exports (<strong className="text-slate-700">Site Name, Bill Date, Person No., 0.50 / 5% OLD / Qty. Wise</strong>) in .xlsx or .csv
             </p>
           </div>
           <div className="inline-flex flex-wrap items-center gap-1.5 p-1 rounded-xl bg-slate-100/90 border border-slate-200/80 self-start lg:self-auto">
+            <button
+              type="button"
+              disabled={busy}
+              onClick={handleLoadAttachedDecSheet}
+              className="h-8 px-3 rounded-lg border border-amber-300 bg-amber-50 hover:bg-amber-100 text-[#0F1F3D] text-xs font-semibold inline-flex items-center gap-1.5 whitespace-nowrap cursor-pointer disabled:opacity-60"
+            >
+              <FileSpreadsheet className="w-3.5 h-3.5 text-[#B8923A]" />
+              Load 10–13 Dec Sheet
+            </button>
+
             <button
               type="button"
               disabled={busy}

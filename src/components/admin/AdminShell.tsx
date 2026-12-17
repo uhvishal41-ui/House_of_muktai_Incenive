@@ -1533,6 +1533,7 @@ export function AdminShell() {
                       visibilitySettings={visibilitySettings}
                       voiceFilter={voiceFilter}
                       onRefresh={() => refreshVoiceScope('employees')}
+                      onRefreshVisibility={() => refreshVoiceScope('visibility')}
                     />
                   </Suspense>
                 )}

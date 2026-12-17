@@ -16,6 +16,7 @@ import {
   KeyRound,
   LayoutGrid,
   List,
+  MapPin,
   Maximize2,
   MessageCircle,
   Plus,
@@ -43,9 +44,13 @@ import {
   buildDepartmentCsvTemplate,
   COMMON_NON_SALES_DEPARTMENTS,
   compressEmployeePhotoToDataUrl,
+  DEFAULT_MANDATORY_CONTACT_EMPLOYEE_CODES,
+  matchesEmployeeMandatoryCodeList,
+  normalizeMandatoryContactCodes,
   OFFICIAL_DEPARTMENTS,
   parseBulkDepartmentCsvText,
   parseBulkDepartmentRows,
+  requiresMandatoryEmployeeContactInfo,
   type BulkDepartmentParseRow,
 } from '../../lib/departmentLeaderboardEngine';
 import {
@@ -64,6 +69,7 @@ import {
   bulkUpdateEmployeeDepartments,
   recomputeAndSaveDepartmentRankings,
   saveEmployeeColumnSettings,
+  saveMandatoryContactEmployeeCodes,
   subscribeEmployeeColumnSettings,
 } from '../../services/departmentVisibilityService';
 import { useAuth } from '../../context/AuthContext';
@@ -99,6 +105,7 @@ interface Props {
   visibilitySettings?: PortalVisibilitySettings;
   voiceFilter?: VoiceFilterCommand | null;
   onRefresh: () => Promise<void>;
+  onRefreshVisibility?: () => Promise<void>;
 }
 
 const CUSTOM_COLUMNS_STORAGE_KEY = 'hom_emp_master_custom_columns';
@@ -156,6 +163,7 @@ export function EmployeeMaster({
   visibilitySettings,
   voiceFilter,
   onRefresh,
+  onRefreshVisibility,
 }: Props) {
   const { isMainOwner } = useAuth();
   const [confirmDeleteEmp, setConfirmDeleteEmp] = useState<Employee | null>(null);
@@ -257,7 +265,17 @@ export function EmployeeMaster({
   const [initialPassword, setInitialPassword] = useState<string>(DEFAULT_EMPLOYEE_PASSWORD);
   const [status, setStatus] = useState<'ACTIVE' | 'INACTIVE'>('ACTIVE');
   const [mustChangePassword, setMustChangePassword] = useState(true);
+  const [requireContactInfoOnLogin, setRequireContactInfoOnLogin] = useState(false);
   const [isBranchManager, setIsBranchManager] = useState(false);
+  const [showMandatoryContactPanel, setShowMandatoryContactPanel] = useState(false);
+  const [mandatoryCodesInput, setMandatoryCodesInput] = useState<string>(() =>
+    (
+      visibilitySettings?.mandatoryContactEmployeeCodes ?? [
+        ...DEFAULT_MANDATORY_CONTACT_EMPLOYEE_CODES,
+      ]
+    ).join(', '),
+  );
+  const [savingMandatoryCodes, setSavingMandatoryCodes] = useState(false);
   const [saving, setSaving] = useState(false);
   const [syncingBackfill, setSyncingBackfill] = useState(false);
   const [bulkProvisioning, setBulkProvisioning] = useState(false);
@@ -274,6 +292,14 @@ export function EmployeeMaster({
   const [confirmToggle, setConfirmToggle] = useState<Employee | null>(null);
   const [toggleReason, setToggleReason] = useState('');
   const [feedback, setFeedback] = useState<{ type: 'ok' | 'warn' | 'err'; text: string } | null>(null);
+
+  useEffect(() => {
+    const configured =
+      visibilitySettings?.mandatoryContactEmployeeCodes ?? [
+        ...DEFAULT_MANDATORY_CONTACT_EMPLOYEE_CODES,
+      ];
+    setMandatoryCodesInput(configured.join(', '));
+  }, [visibilitySettings?.mandatoryContactEmployeeCodes]);
 
   // Custom & Extra Table Columns + Bulk & Export Menu state
   const [showColumnManager, setShowColumnManager] = useState(false);
@@ -585,6 +611,7 @@ export function EmployeeMaster({
     setInitialPassword(DEFAULT_EMPLOYEE_PASSWORD);
     setStatus('ACTIVE');
     setMustChangePassword(true);
+    setRequireContactInfoOnLogin(false);
     setIsBranchManager(false);
     setShowForm(true);
     setFeedback(null);
@@ -624,6 +651,7 @@ export function EmployeeMaster({
     setInitialPassword('');
     setStatus(emp.status);
     setMustChangePassword(emp.credentialsProvisioned ? emp.mustChangePassword : true);
+    setRequireContactInfoOnLogin(Boolean(emp.requireContactInfoOnLogin));
     setIsBranchManager(Boolean(emp.isBranchManager));
     setShowForm(true);
     setFeedback(null);
@@ -1238,6 +1266,7 @@ export function EmployeeMaster({
         isBranchManager,
         status,
         mustChangePassword,
+        requireContactInfoOnLogin,
         initialPassword: initialPassword || undefined,
         existing: editing,
       });
@@ -1546,6 +1575,20 @@ export function EmployeeMaster({
                   >
                     <Cake className="w-3.5 h-3.5 text-[#B8923A]" />
                     <span>Bulk Birthdays (DOB)</span>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setShowMandatoryContactPanel((prev) => !prev);
+                      setShowBulkMaster(false);
+                      setShowBulkDept(false);
+                      setShowBulkDob(false);
+                      setBulkMenuOpen(false);
+                    }}
+                    className="w-full px-3 py-2 text-left text-xs font-medium text-slate-700 hover:bg-slate-50 flex items-center gap-2 cursor-pointer"
+                  >
+                    <MapPin className="w-3.5 h-3.5 text-[#B8923A]" />
+                    <span>Mandatory Mobile &amp; Address Codes</span>
                   </button>
                   <div className="my-1 border-t border-slate-100" />
                   <button
@@ -2238,6 +2281,138 @@ export function EmployeeMaster({
           </div>
         </div>
       )}
+
+      {/* Mandatory Mobile Number & Address on Login — Employee Code Manager */}
+      {showMandatoryContactPanel && (() => {
+        const previewCodes = normalizeMandatoryContactCodes(mandatoryCodesInput);
+        const matchedEmployees = employees.filter(
+          (emp) =>
+            emp.requireContactInfoOnLogin === true ||
+            matchesEmployeeMandatoryCodeList(emp, previewCodes),
+        );
+        return (
+          <div className="bg-white border border-[#0F1F3D]/25 rounded-xl overflow-hidden shadow-xs">
+            <div className="px-4 sm:px-5 py-3.5 bg-[#0F1F3D] text-white flex items-center justify-between gap-3">
+              <div>
+                <h3 className="text-sm font-semibold flex items-center gap-2">
+                  <MapPin className="w-4 h-4 text-[#DFC27D]" />
+                  <span>Mandatory Mobile No. &amp; Address on Login</span>
+                </h3>
+                <p className="text-[11px] text-slate-300 mt-0.5">
+                  Staff matching these Employee IDs / Sale IDs must fill their 10-digit Mobile
+                  Number &amp; Address right after login before entering the portal.
+                </p>
+              </div>
+              <button
+                type="button"
+                onClick={() => setShowMandatoryContactPanel(false)}
+                className="p-1.5 text-slate-300 hover:text-white cursor-pointer"
+                aria-label="Close mandatory contact codes drawer"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+            <div className="p-4 sm:p-5 space-y-4">
+              <div className="flex flex-col sm:flex-row gap-2.5">
+                <input
+                  type="text"
+                  value={mandatoryCodesInput}
+                  onChange={(e) => setMandatoryCodesInput(e.target.value.toUpperCase())}
+                  placeholder="Enter comma-separated Employee / Sale IDs (e.g. 3066, 3105, EMP045)"
+                  className="flex-1 h-9 px-3 rounded-lg border border-slate-300 bg-white text-xs sm:text-sm font-mono text-slate-900"
+                />
+                <button
+                  type="button"
+                  disabled={savingMandatoryCodes}
+                  onClick={async () => {
+                    setSavingMandatoryCodes(true);
+                    setFeedback(null);
+                    try {
+                      const next = await saveMandatoryContactEmployeeCodes(mandatoryCodesInput);
+                      setMandatoryCodesInput((next.mandatoryContactEmployeeCodes || []).join(', '));
+                      if (onRefreshVisibility) {
+                        await onRefreshVisibility();
+                      }
+                      setFeedback({
+                        type: 'ok',
+                        text: `Saved Mandatory Mobile & Address login codes: ${
+                          (next.mandatoryContactEmployeeCodes || []).join(', ') || 'None'
+                        }.`,
+                      });
+                    } catch (err) {
+                      setFeedback({
+                        type: 'err',
+                        text:
+                          err instanceof Error
+                            ? err.message
+                            : 'Unable to save mandatory contact employee codes.',
+                      });
+                    } finally {
+                      setSavingMandatoryCodes(false);
+                    }
+                  }}
+                  className="h-9 px-4 rounded-lg bg-[#0F1F3D] hover:bg-[#162B50] text-white text-xs font-semibold inline-flex items-center justify-center gap-1.5 cursor-pointer disabled:opacity-50 shrink-0"
+                >
+                  <ShieldCheck className="w-3.5 h-3.5 text-[#DFC27D]" />
+                  <span>{savingMandatoryCodes ? 'Saving...' : 'Save Mandatory Codes'}</span>
+                </button>
+              </div>
+
+              {matchedEmployees.length > 0 ? (
+                <div className="max-h-48 overflow-y-auto border border-slate-200 rounded-lg">
+                  <table className="w-full text-left border-collapse text-xs">
+                    <thead className="sticky top-0 bg-slate-50 border-b border-slate-200 text-slate-600 font-semibold">
+                      <tr>
+                        <th className="py-2 px-3">Employee ID</th>
+                        <th className="py-2 px-3">Name</th>
+                        <th className="py-2 px-3">Mobile</th>
+                        <th className="py-2 px-3">Address</th>
+                        <th className="py-2 px-3">Login Gate Status</th>
+                      </tr>
+                    </thead>
+                    <tbody className="divide-y divide-slate-100">
+                      {matchedEmployees.map((emp) => {
+                        const pending = requiresMandatoryEmployeeContactInfo(emp, previewCodes);
+                        return (
+                          <tr key={emp.employeeId} className="hover:bg-slate-50">
+                            <td className="py-1.5 px-3 font-mono font-semibold text-[#0F1F3D]">
+                              {emp.employeeId}
+                              {emp.saleId && emp.saleId !== emp.employeeId
+                                ? ` / ${emp.saleId}`
+                                : ''}
+                            </td>
+                            <td className="py-1.5 px-3 text-slate-800">{emp.fullName}</td>
+                            <td className="py-1.5 px-3 font-mono text-slate-600">
+                              {emp.phone || '—'}
+                            </td>
+                            <td className="py-1.5 px-3 text-slate-600 max-w-xs truncate">
+                              {emp.address || '—'}
+                            </td>
+                            <td className="py-1.5 px-3 font-semibold">
+                              {pending ? (
+                                <span className="text-amber-700">Mandatory on Next Login</span>
+                              ) : (
+                                <span className="text-emerald-700">Verified &amp; Filled</span>
+                              )}
+                            </td>
+                          </tr>
+                        );
+                      })}
+                    </tbody>
+                  </table>
+                </div>
+              ) : (
+                <p className="text-xs text-slate-500">
+                  No matching employees currently found for code(s):{' '}
+                  <span className="font-mono text-[#0F1F3D]">{previewCodes.join(', ') || '—'}</span>.
+                  Once created or imported, they will automatically be required to fill Mobile No.
+                  &amp; Address upon login.
+                </p>
+              )}
+            </div>
+          </div>
+        );
+      })()}
 
       {bulkProvisioning && bulkProgress && (
         <div className="p-4 rounded-xl bg-slate-900 text-white text-xs space-y-2">
@@ -3034,7 +3209,7 @@ export function EmployeeMaster({
 
             {/* Access Toggles & Save Footer */}
             <div className="pt-4 border-t border-slate-100 flex flex-col sm:flex-row sm:items-center justify-between gap-4">
-              <div className="flex flex-col sm:flex-row sm:items-center gap-4">
+              <div className="flex flex-col sm:flex-row sm:flex-wrap sm:items-center gap-4">
                 <label className="inline-flex items-center gap-2 text-xs text-slate-700 cursor-pointer">
                   <input
                     type="checkbox"
@@ -3043,6 +3218,16 @@ export function EmployeeMaster({
                     className="rounded border-slate-300 text-[#0F1F3D] focus:ring-[#0F1F3D]"
                   />
                   Require password change on first login
+                </label>
+
+                <label className="inline-flex items-center gap-2 text-xs text-slate-700 cursor-pointer">
+                  <input
+                    type="checkbox"
+                    checked={requireContactInfoOnLogin}
+                    onChange={(e) => setRequireContactInfoOnLogin(e.target.checked)}
+                    className="rounded border-slate-300 text-[#0F1F3D] focus:ring-[#0F1F3D]"
+                  />
+                  Require Mobile No. &amp; Address on next login
                 </label>
 
                 <label className="inline-flex items-center gap-2 text-xs text-[#0F1F3D] font-medium cursor-pointer">

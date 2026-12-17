@@ -20,6 +20,7 @@ interface HomeCardProps {
   allSlips?: SalarySlip[];
   monthKey: string;
   isMr: boolean;
+  hiddenByAdminVisibility?: boolean;
   onSelectMonth?: (monthKey: string) => void;
   onViewAllSlips: () => void;
   onRaiseQuery?: (slip: SalarySlip) => void;
@@ -30,6 +31,7 @@ export function SalarySlipHomeCard({
   allSlips = [],
   monthKey,
   isMr,
+  hiddenByAdminVisibility = false,
   onSelectMonth,
   onViewAllSlips,
   onRaiseQuery,
@@ -55,9 +57,13 @@ export function SalarySlipHomeCard({
               </h2>
               <p className="text-xs text-slate-500 mt-0.5">
                 {monthKey
-                  ? isMr
-                    ? `${formatMonthLabel(monthKey)} ची पगार स्लिप अद्याप प्रसिद्ध झालेली नाही.`
-                    : `No salary slip published for ${formatMonthLabel(monthKey)} yet.`
+                  ? hiddenByAdminVisibility
+                    ? isMr
+                      ? `${formatMonthLabel(monthKey)} ची पगार स्लिप सध्या Admin च्या Month Visibility सेटिंगमुळे लपवलेली आहे.`
+                      : `${formatMonthLabel(monthKey)} salary slip is currently hidden by Admin Payment Slip visibility settings.`
+                    : isMr
+                      ? `${formatMonthLabel(monthKey)} ची पगार स्लिप अद्याप प्रसिद्ध झालेली नाही.`
+                      : `No salary slip published for ${formatMonthLabel(monthKey)} yet.`
                   : isMr
                     ? 'अद्याप कोणतीही पगार स्लिप उपलब्ध नाही.'
                     : 'No salary slip published yet.'}

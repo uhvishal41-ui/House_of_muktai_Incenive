@@ -74,7 +74,10 @@ import {
   subscribeOwnDepartmentRank,
   subscribePortalVisibilitySettings,
 } from '../../services/departmentVisibilityService';
-import { subscribeOwnSalarySlips } from '../../services/salarySlipService';
+import {
+  subscribeOwnSalarySlipForMonth,
+  subscribeOwnSalarySlips,
+} from '../../services/salarySlipService';
 import { subscribeOwnEmployeeLoans } from '../../services/proFeaturesService';
 import { computePerformanceStreaksAndRetention } from '../../lib/proAnalyticsEngine';
 import {
@@ -90,6 +93,7 @@ import {
 import {
   isMonthVisibleToEmployees,
   isSalarySlipMonthVisibleToEmployees,
+  requiresMandatoryEmployeeContactInfo,
   requiresMandatoryEmployeeSelfie,
 } from '../../lib/departmentLeaderboardEngine';
 import {
@@ -126,6 +130,7 @@ import { BranchManagerFloorView } from './BranchManagerFloorView';
 import { DepartmentLeaderboardCard } from './DepartmentLeaderboardCard';
 import { EmployeeCommissionChart } from './EmployeeCommissionChart';
 import { EmployeeSettingsTab } from './EmployeeSettingsTab';
+import { MandatoryContactGate } from './MandatoryContactGate';
 import { MandatorySelfieGate, SelfieCaptureWidget } from './MandatorySelfieGate';
 import { SalarySlipFullList, SalarySlipHomeCard } from './SalarySlipSection';
 import { StaffBirthdaysSection } from './StaffBirthdaysSection';
@@ -272,6 +277,7 @@ export function EmployeePortal() {
   const [rawAdjustments, setRawAdjustments] = useState<IncentiveAdjustment[]>([]);
   const [rawSalesTargets, setRawSalesTargets] = useState<SalesTarget[]>([]);
   const [rawSalarySlips, setRawSalarySlips] = useState<SalarySlip[]>([]);
+  const [directMonthSalarySlip, setDirectMonthSalarySlip] = useState<SalarySlip | null>(null);
   const [ownLoans, setOwnLoans] = useState<EmployeeLoan[]>([]);
   const [queries, setQueries] = useState<EmployeeQuery[]>([]);
   const [visibilitySettings, setVisibilitySettings] = useState<PortalVisibilitySettings>(
@@ -359,6 +365,12 @@ export function EmployeePortal() {
   const requiresFirstLoginPasswordChange = Boolean(employeeProfile?.mustChangePassword);
   const requiresMandatorySelfiePhoto = requiresMandatoryEmployeeSelfie(employeeProfile);
   const isPortalGateActive = requiresFirstLoginPasswordChange || requiresMandatorySelfiePhoto;
+  const requiresMandatoryContactInfo = requiresMandatoryEmployeeContactInfo(
+    employeeProfile,
+    visibilitySettings.mandatoryContactEmployeeCodes,
+  );
+  const isContactGatePendingCheck =
+    !isPortalGateActive && !requiresMandatoryContactInfo && !visibilityLoaded;
 
   // 1. Real-time Admin Month Visibility listener (loaded first so queries match Firestore rules)
   useEffect(() => {
@@ -376,7 +388,12 @@ export function EmployeePortal() {
 
   // 2. Real-time Firestore live subscriptions across ALL employee-scoped collections (visibility-aware)
   useEffect(() => {
-    if (!employeeLoginGate.allowed || isPortalGateActive || !user?.uid) {
+    if (
+      !employeeLoginGate.allowed ||
+      isPortalGateActive ||
+      requiresMandatoryContactInfo ||
+      !user?.uid
+    ) {
       setRawIncentives([]);
       setRawSummaries([]);
       setNotifications([]);
@@ -617,12 +634,57 @@ export function EmployeePortal() {
     () => rawSalesTargets.filter((t) => isMonthVisibleToEmployees(t.monthKey, visibilitySettings)),
     [rawSalesTargets, visibilitySettings],
   );
-  const salarySlips = useMemo(
-    () =>
-      rawSalarySlips.filter((s) =>
-        isSalarySlipMonthVisibleToEmployees(s.monthKey, visibilitySettings),
-      ),
-    [rawSalarySlips, visibilitySettings],
+  // 2c. Direct deterministic single-doc subscription for selectedMonth salary slip (`{monthKey}__{employeeId}`)
+  // Ensures selected month's salary slip ALWAYS loads instantaneously with zero composite-index or list-query risk.
+  useEffect(() => {
+    if (
+      !employeeLoginGate.allowed ||
+      isPortalGateActive ||
+      !visibilityLoaded ||
+      !employeeProfile?.employeeId ||
+      !selectedMonth ||
+      !isSalarySlipMonthVisibleToEmployees(selectedMonth, visibilitySettings)
+    ) {
+      setDirectMonthSalarySlip(null);
+      return;
+    }
+    const unsub = subscribeOwnSalarySlipForMonth(
+      selectedMonth,
+      employeeProfile.employeeId,
+      (slip) => setDirectMonthSalarySlip(slip),
+    );
+    return () => unsub();
+  }, [
+    employeeLoginGate.allowed,
+    isPortalGateActive,
+    visibilityLoaded,
+    employeeProfile?.employeeId,
+    selectedMonth,
+    visibilitySettings,
+  ]);
+
+  const salarySlips = useMemo(() => {
+    const merged = new Map<string, SalarySlip>();
+    for (const s of rawSalarySlips) {
+      if (isSalarySlipMonthVisibleToEmployees(s.monthKey, visibilitySettings)) {
+        merged.set(s.slipId || `${s.monthKey}__${s.employeeId}`, s);
+      }
+    }
+    if (
+      directMonthSalarySlip &&
+      isSalarySlipMonthVisibleToEmployees(directMonthSalarySlip.monthKey, visibilitySettings)
+    ) {
+      merged.set(
+        directMonthSalarySlip.slipId ||
+          `${directMonthSalarySlip.monthKey}__${directMonthSalarySlip.employeeId}`,
+        directMonthSalarySlip,
+      );
+    }
+    return Array.from(merged.values()).sort((a, b) => b.monthKey.localeCompare(a.monthKey));
+  }, [rawSalarySlips, directMonthSalarySlip, visibilitySettings]);
+
+  const isSelectedMonthSalaryHiddenByAdmin = Boolean(
+    selectedMonth && !isSalarySlipMonthVisibleToEmployees(selectedMonth, visibilitySettings),
   );
 
   // 3. Privacy-hardened single-doc listeners for OWN department Top-3 Leaderboard & OWN personal rank
@@ -1035,6 +1097,31 @@ export function EmployeePortal() {
     }
   };
 
+  const handleMandatoryContactSave = async ({
+    phone: nextPhone,
+    address: nextAddress,
+  }: {
+    phone: string;
+    address: string;
+  }) => {
+    if (!employeeProfile) return;
+    await updateOwnEmployeeProfile(employeeProfile.employeeId, {
+      phone: nextPhone,
+      address: nextAddress,
+      requireContactInfoOnLogin: false,
+      contactInfoVerifiedAt: new Date().toISOString().slice(0, 40),
+    });
+    setPhone(nextPhone);
+    setAddress(nextAddress);
+    await refreshEmployeeProfile();
+    pushToast(
+      isMr
+        ? 'मोबाईल नंबर व पत्ता यशस्वीरित्या सेव्ह झाला!'
+        : 'Mobile number & address saved successfully!',
+      { tone: 'success', durationMs: 3200 },
+    );
+  };
+
   const handlePasswordChange = async (e: React.FormEvent) => {
     e.preventDefault();
     if (newPassword.length < 8) {
@@ -1348,6 +1435,34 @@ export function EmployeePortal() {
         onToggleLang={toggleLang}
         onLogout={logout}
         onSavePhoto={handleSelfiePhotoSave}
+        signOutLabel={t.signOut}
+      />
+    );
+  }
+
+  // Wait briefly for visibilitySettings so dynamic mandatory employee codes never flash the dashboard
+  if (isContactGatePendingCheck && employeeProfile) {
+    return (
+      <div className="min-h-[100dvh] bg-[#F8FAFC] flex items-center justify-center p-6">
+        <div className="w-full max-w-md space-y-3 text-center">
+          <p className="text-xs font-medium text-slate-500">
+            {isMr ? 'प्रोफाईल तपासत आहे...' : 'Checking portal requirements...'}
+          </p>
+          <WorkspaceSkeleton />
+        </div>
+      </div>
+    );
+  }
+
+  // Strict Mandatory Mobile Number & Residential Address Gate for Employee Code 3066 & configured/flagged staff
+  if (requiresMandatoryContactInfo && employeeProfile) {
+    return (
+      <MandatoryContactGate
+        employee={employeeProfile}
+        lang={lang}
+        onToggleLang={toggleLang}
+        onLogout={logout}
+        onSaveContact={handleMandatoryContactSave}
         signOutLabel={t.signOut}
       />
     );
@@ -1697,20 +1812,32 @@ export function EmployeePortal() {
             {/* =============================================================== */}
             {activeTab === 'home' && (
               <PageTransition key="tab-home" className="space-y-4 sm:space-y-5">
-                {visibilitySettings.mode === 'SELECTED' && (
-                  <div className="px-3.5 py-2.5 rounded-xl bg-[#0F1F3D]/[0.05] border border-[#0F1F3D]/15 text-xs text-[#0F1F3D] flex items-center justify-between gap-2">
+                {(visibilitySettings.mode === 'SELECTED' ||
+                  visibilitySettings.salarySlipMode === 'SELECTED') && (
+                  <div className="px-3.5 py-2.5 rounded-xl bg-[#0F1F3D]/[0.05] border border-[#0F1F3D]/15 text-xs text-[#0F1F3D] flex flex-wrap items-center justify-between gap-2">
                     <span className="font-medium">
-                      {visibilitySettings.visibleMonths.length === 0
+                      {isSelectedMonthSalaryHiddenByAdmin
                         ? isMr
-                          ? 'सध्या Admin कडून कोणताही महिना प्रदर्शनासाठी खुला केलेला नाही.'
-                          : 'No incentive period is currently open for staff viewing.'
-                        : isMr
-                          ? `Admin ने निवडलेला कालावधी: ${visibilitySettings.visibleMonths
-                              .map((m) => formatMonthLabel(m))
-                              .join(', ')}`
-                          : `Visible period: ${visibilitySettings.visibleMonths
-                              .map((m) => formatMonthLabel(m))
-                              .join(', ')}`}
+                          ? `${formatMonthLabel(selectedMonth)} ची पगार स्लिप सध्या Admin कडून लपवलेली आहे (Month Visibility मधून Payment Slip Months सुरू करा).`
+                          : `${formatMonthLabel(selectedMonth)} salary slip is currently hidden by Admin Payment Slip visibility settings.`
+                        : visibilitySettings.mode === 'SELECTED' &&
+                            visibilitySettings.visibleMonths.length === 0
+                          ? isMr
+                            ? 'सध्या Admin कडून कोणताही महिना प्रदर्शनासाठी खुला केलेला नाही.'
+                            : 'No incentive period is currently open for staff viewing.'
+                          : isMr
+                            ? `Admin ने निवडलेला कालावधी: ${(visibilitySettings.visibleMonths.length > 0
+                                ? visibilitySettings.visibleMonths
+                                : visibilitySettings.salarySlipVisibleMonths || []
+                              )
+                                .map((m) => formatMonthLabel(m))
+                                .join(', ')}`
+                            : `Visible period: ${(visibilitySettings.visibleMonths.length > 0
+                                ? visibilitySettings.visibleMonths
+                                : visibilitySettings.salarySlipVisibleMonths || []
+                              )
+                                .map((m) => formatMonthLabel(m))
+                                .join(', ')}`}
                     </span>
                   </div>
                 )}
@@ -1780,16 +1907,24 @@ export function EmployeePortal() {
                         <p className="text-base sm:text-lg font-mono tabular-nums font-bold text-[#0F1F3D] mt-0.5">
                           {selectedMonthSalarySlip
                             ? formatINRFromPaise(selectedMonthSalarySlip.netPayablePaise)
-                            : isMr
-                              ? 'उपलब्ध नाही'
-                              : 'Not published'}
+                            : isSelectedMonthSalaryHiddenByAdmin
+                              ? isMr
+                                ? 'लपवलेले आहे'
+                                : 'Hidden by Admin'
+                              : isMr
+                                ? 'उपलब्ध नाही'
+                                : 'Not published'}
                         </p>
                         <p className="text-[11px] text-slate-500 mt-0.5 truncate">
                           {selectedMonthSalarySlip
                             ? `${isMr ? 'पगार दिवस' : 'Paid Days'}: ${selectedMonthSalarySlip.paidDays}/${selectedMonthSalarySlip.totalDays}`
-                            : isMr
-                              ? 'या महिन्याची स्लिप अपलोड नाही'
-                              : 'No salary slip for this month'}
+                            : isSelectedMonthSalaryHiddenByAdmin
+                              ? isMr
+                                ? 'Admin Payment Slip Visibility बंद आहे'
+                                : 'Enable in Admin Month Visibility'
+                              : isMr
+                                ? 'या महिन्याची स्लिप अपलोड नाही'
+                                : 'No salary slip for this month'}
                         </p>
                       </button>
 
@@ -2186,6 +2321,7 @@ export function EmployeePortal() {
                     allSlips={salarySlips}
                     monthKey={selectedMonth}
                     isMr={isMr}
+                    hiddenByAdminVisibility={isSelectedMonthSalaryHiddenByAdmin}
                     onSelectMonth={(mk) => setSelectedMonth(mk)}
                     onRaiseQuery={handleRaiseSalarySlipQuery}
                     onViewAllSlips={() => {

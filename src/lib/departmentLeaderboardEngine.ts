@@ -557,6 +557,158 @@ export function requiresMandatoryEmployeeSelfie(
   return !isValidEmployeePhotoDataUrl(employee.photoDataUrl);
 }
 
+export const DEFAULT_MANDATORY_CONTACT_EMPLOYEE_CODES = ['3066'] as const;
+
+/**
+ * Normalizes comma/space/newline-separated employee codes into a deduplicated uppercase list (max 100).
+ * Preserves DEFAULT_MANDATORY_CONTACT_EMPLOYEE_CODES when `rawCodes` is undefined.
+ */
+export function normalizeMandatoryContactCodes(
+  rawCodes: readonly string[] | string | null | undefined,
+): string[] {
+  if (rawCodes === undefined || rawCodes === null) {
+    return [...DEFAULT_MANDATORY_CONTACT_EMPLOYEE_CODES];
+  }
+  const tokens = Array.isArray(rawCodes)
+    ? rawCodes
+    : String(rawCodes).split(/[\s,;]+/);
+  const out: string[] = [];
+  const seen = new Set<string>();
+  for (const token of tokens) {
+    const clean = String(token || '')
+      .trim()
+      .toUpperCase()
+      .replace(/[^A-Z0-9_-]/g, '')
+      .slice(0, 40);
+    if (!clean || seen.has(clean) || out.length >= 100) continue;
+    seen.add(clean);
+    out.push(clean);
+  }
+  return out;
+}
+
+/**
+ * Normalizes and strictly validates a 10-digit Indian mobile number (starting 6–9).
+ * Returns clean 10 digits or empty string if invalid.
+ */
+export function normalizeIndianMobile(raw: unknown): string {
+  if (typeof raw !== 'string' && typeof raw !== 'number') return '';
+  let digits = String(raw).replace(/\D/g, '');
+  if (digits.length === 12 && digits.startsWith('91')) {
+    digits = digits.slice(2);
+  } else if (digits.length === 11 && digits.startsWith('0')) {
+    digits = digits.slice(1);
+  }
+  return /^[6-9]\d{9}$/.test(digits) ? digits : '';
+}
+
+export function isValidIndianMobile(raw: unknown): boolean {
+  return Boolean(normalizeIndianMobile(raw));
+}
+
+const PLACEHOLDER_ADDRESS_VALUES = new Set([
+  'na',
+  'n/a',
+  'nil',
+  'none',
+  'null',
+  'test',
+  'unknown',
+  'pending',
+  '-',
+  '--',
+  '---',
+  '.',
+  '..',
+  '...',
+]);
+
+/**
+ * Validates that the employee residential address is a real non-placeholder address (8..240 chars)
+ * supporting English & Marathi Devanagari characters.
+ */
+export function isValidEmployeeAddress(raw: unknown): boolean {
+  if (typeof raw !== 'string') return false;
+  const trimmed = raw.trim().replace(/\s+/g, ' ');
+  if (trimmed.length < 8 || trimmed.length > 240) return false;
+  if (PLACEHOLDER_ADDRESS_VALUES.has(trimmed.toLowerCase())) return false;
+  const letters = trimmed.match(/\p{L}/gu);
+  return Boolean(letters && letters.length >= 3);
+}
+
+/**
+ * Extracts normalized matching keys for an employee across employeeId, saleId, and loginId
+ * (including stripped HOM/EMP prefixes so '3066' matches '3066', 'EMP3066', or 'HOM3066').
+ */
+export function extractEmployeeCodeCandidates(
+  employee: Pick<Employee, 'employeeId' | 'saleId' | 'loginId'> | null | undefined,
+): string[] {
+  if (!employee) return [];
+  const candidates = new Set<string>();
+  const addVariants = (raw: string | undefined) => {
+    const norm = String(raw || '')
+      .trim()
+      .toUpperCase()
+      .replace(/[^A-Z0-9_-]/g, '');
+    if (!norm) return;
+    candidates.add(norm);
+    const stripped = norm.replace(/^(HOM|EMP)[_-]?/, '');
+    if (stripped) candidates.add(stripped);
+  };
+  addVariants(employee.employeeId);
+  addVariants(employee.saleId);
+  addVariants(employee.loginId);
+  return Array.from(candidates);
+}
+
+export function matchesEmployeeMandatoryCodeList(
+  employee: Pick<Employee, 'employeeId' | 'saleId' | 'loginId'> | null | undefined,
+  mandatoryCodes?: readonly string[] | null,
+): boolean {
+  if (!employee) return false;
+  const normalizedList = normalizeMandatoryContactCodes(mandatoryCodes);
+  if (normalizedList.length === 0) return false;
+  const targetSet = new Set(normalizedList);
+  const candidates = extractEmployeeCodeCandidates(employee);
+  return candidates.some((c) => targetSet.has(c));
+}
+
+/**
+ * Mandatory Mobile Number & Residential Address gate predicate for Employee Portal login.
+ * Triggers for any ACTIVE employee who either:
+ *   1) has `requireContactInfoOnLogin === true` explicitly set by Super Admin, OR
+ *   2) matches the configured mandatory employee codes list (default includes '3066') AND
+ *      has not yet completed/verified valid 10-digit Mobile Number & Address on login.
+ */
+export function requiresMandatoryEmployeeContactInfo(
+  employee:
+    | Pick<
+        Employee,
+        | 'status'
+        | 'employeeId'
+        | 'saleId'
+        | 'loginId'
+        | 'phone'
+        | 'address'
+        | 'requireContactInfoOnLogin'
+        | 'contactInfoVerifiedAt'
+      >
+    | null
+    | undefined,
+  mandatoryCodes?: readonly string[] | null,
+): boolean {
+  if (!employee || employee.status !== 'ACTIVE') return false;
+  if (employee.requireContactInfoOnLogin === true) return true;
+  if (!matchesEmployeeMandatoryCodeList(employee, mandatoryCodes)) return false;
+  const hasValidContact =
+    isValidIndianMobile(employee.phone) && isValidEmployeeAddress(employee.address);
+  if (!hasValidContact) return true;
+  if (!employee.contactInfoVerifiedAt && employee.requireContactInfoOnLogin !== false) {
+    return true;
+  }
+  return false;
+}
+
 function encodeSquareCanvasToEmployeePhotoDataUrl(canvas: HTMLCanvasElement): string {
   let output = canvas.toDataURL('image/webp', 0.78);
   if (!output.startsWith('data:image/webp') || output.length > MAX_EMPLOYEE_PHOTO_DATA_URL_LEN) {

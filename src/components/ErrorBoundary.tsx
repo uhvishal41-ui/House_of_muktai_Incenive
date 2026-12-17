@@ -8,6 +8,24 @@ interface State {
   errorMessage: string;
 }
 
+const STALE_RELOAD_STORAGE_KEY = 'muktai_stale_module_reload_ts';
+
+function isStaleModuleSkewError(message: string): boolean {
+  const lower = String(message || '').toLowerCase();
+  return (
+    lower.includes("reading 'usestate'") ||
+    lower.includes("reading 'useeffect'") ||
+    lower.includes("reading 'usecontext'") ||
+    lower.includes("reading 'usememo'") ||
+    lower.includes("reading 'useref'") ||
+    lower.includes("reading 'usecallback'") ||
+    lower.includes('invalid hook call') ||
+    lower.includes('failed to fetch dynamically imported module') ||
+    lower.includes('importing a module script failed') ||
+    lower.includes('error loading dynamically imported module')
+  );
+}
+
 export class ErrorBoundary extends React.Component<{ children: React.ReactNode }, State> {
   constructor(props: { children: React.ReactNode }) {
     super(props);
@@ -23,6 +41,20 @@ export class ErrorBoundary extends React.Component<{ children: React.ReactNode }
 
   componentDidCatch(error: Error) {
     console.error('Application ErrorBoundary caught:', error);
+    const msg = error?.message || '';
+    if (isStaleModuleSkewError(msg) && typeof window !== 'undefined') {
+      try {
+        const lastReloadRaw = window.sessionStorage.getItem(STALE_RELOAD_STORAGE_KEY);
+        const lastReloadTs = lastReloadRaw ? Number(lastReloadRaw) : 0;
+        const now = Date.now();
+        if (!lastReloadTs || now - lastReloadTs > 15_000) {
+          window.sessionStorage.setItem(STALE_RELOAD_STORAGE_KEY, String(now));
+          window.location.reload();
+        }
+      } catch {
+        // Ignore storage errors in restricted contexts
+      }
+    }
   }
 
   render() {
@@ -38,6 +70,7 @@ export class ErrorBoundary extends React.Component<{ children: React.ReactNode }
       }
 
       const isQuotaError = isFirestoreQuotaExceededError(readableMessage);
+      const isStaleSkew = !isQuotaError && isStaleModuleSkewError(readableMessage);
 
       return (
         <div className="min-h-screen bg-[#F5F7FA] flex items-center justify-center p-6">
@@ -45,13 +78,19 @@ export class ErrorBoundary extends React.Component<{ children: React.ReactNode }
             <div className="flex items-center gap-3 text-[#0F1F3D] mb-4">
               <AlertTriangle className="w-6 h-6 shrink-0 text-[#B8923A]" />
               <h1 className="text-lg font-semibold text-[#0F1F3D]">
-                {isQuotaError ? 'Firestore Daily Read Quota Reached' : 'Application Error'}
+                {isQuotaError
+                  ? 'Firestore Daily Read Quota Reached'
+                  : isStaleSkew
+                    ? 'App Update Ready — Reload Required'
+                    : 'Application Error'}
               </h1>
             </div>
             <p className="text-sm text-slate-600 leading-relaxed mb-6 break-words">
               {isQuotaError
                 ? 'This Firestore free-tier database has reached its daily read limit (50,000 read units/day). The quota resets automatically at midnight Pacific Time (~1:30 PM IST), or you can upgrade the database immediately in the Firebase Console.'
-                : readableMessage}
+                : isStaleSkew
+                  ? 'The app was updated while this tab stayed open. Click Reload Application below to load the latest modules cleanly.'
+                  : readableMessage}
             </p>
             <div className="flex flex-wrap items-center gap-3">
               {isQuotaError && (

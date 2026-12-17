@@ -17,26 +17,32 @@ import type {
 // Keep Sale Amt / Sale Qty columns for per-section sales & incentive reporting; only ignore unrelated invoice/revenue columns
 const SALES_HEADER_REGEX = /\b(total\s*sales|net\s*sales|gross\s*sales|revenue|turnover|bill\s*value|invoice\s*amt)\b/i;
 
-const SALE_AMT_COLUMN_REGEX = /\bsales?\s*(amt|amount)\b/i;
-const SALE_QTY_COLUMN_REGEX = /\bsales?\s*(qty|quantity)\b/i;
+const SALE_AMT_COLUMN_REGEX = /\bsales?\s*(?:net\s*|gross\s*|total\s*)?(amt|amount)\b/i;
+const SALE_QTY_COLUMN_REGEX = /\bsales?\s*(?:net\s*|total\s*)?(qty|quantity)\b/i;
 
 const KNOWN_HEADER_SIGNALS = [
   /^date$/i,
+  /^bill\s*date$/i,
   /incentive\s*date/i,
   /business\s*date/i,
   /^name$/i,
+  /^site\s*name$/i,
+  /^sales\s*person$/i,
   /sales\s*person\s*name/i,
   /salesman\s*no/i,
+  /^person[\s_-]*no\.?$/i,
   /sell[\s_-]*(id|code|no)/i,
   /sale[\s_-]*(id|code|no)/i,
   /emp(loyee)?[\s_-]*(id|code|no)/i,
   /branch/i,
   /incentive/i,
+  /^sum\s*of\s*sale/i,
+  /^sum\s*of\s*incentive$/i,
   /old\s+(?:item\s+)?incentive/i,
   /new\s*items?\s*sale/i,
   /old\s*items?\s*sale/i,
   /other\s*items?\s*sale/i,
-  /\bsales?\s*(amt|amount|qty|quantity)\b/i,
+  /\bsales?\s*(?:net\s*)?(amt|amount|qty|quantity)\b/i,
 ];
 
 function extractCellPrimitive(value: ExcelJS.CellValue): string | number | null {
@@ -84,6 +90,23 @@ export function formatDateIST(date: Date): string {
   return formatter.format(date);
 }
 
+function isSlabGroupBannerRow(worksheet: ExcelJS.Worksheet, rowNumber: number): boolean {
+  if (rowNumber < 1) return false;
+  const row = worksheet.getRow(rowNumber);
+  const labels: string[] = [];
+  row.eachCell({ includeEmpty: false }, (cell) => {
+    const val = String(extractCellPrimitive(cell.value) ?? '').trim();
+    if (val && !labels.includes(val)) labels.push(val);
+  });
+  if (labels.length < 2) return false;
+  const hasDateText = labels.some((t) => /(\d{1,4}[/-]\d{1,2}[/-]\d{2,4})/.test(t) || /\bas\s*on\b/i.test(t));
+  if (hasDateText) return false;
+  const slabMatches = labels.filter((t) =>
+    /(0\.?50?|5%|old|qty\.?\s*wise|new\s*items?|other\s*items?|incentive)/i.test(t),
+  );
+  return slabMatches.length >= 2;
+}
+
 function extractBannerMetadata(worksheet: ExcelJS.Worksheet, headerRowNumber: number): {
   reportTitle: string;
   reportDateRangeText: string;
@@ -92,6 +115,9 @@ function extractBannerMetadata(worksheet: ExcelJS.Worksheet, headerRowNumber: nu
 } {
   const bannerTexts: string[] = [];
   for (let r = 1; r < headerRowNumber; r++) {
+    if (r === headerRowNumber - 1 && isSlabGroupBannerRow(worksheet, r)) {
+      continue;
+    }
     const row = worksheet.getRow(r);
     const seenInRow = new Set<string>();
     row.eachCell({ includeEmpty: false }, (cell) => {
@@ -155,6 +181,7 @@ function extractBannerMetadata(worksheet: ExcelJS.Worksheet, headerRowNumber: nu
 function detectHeaderRow(worksheet: ExcelJS.Worksheet): number {
   let bestRow = 1;
   let bestScore = -1;
+  let bestLabelCount = 0;
   const maxScan = Math.min(10, worksheet.rowCount);
 
   for (let r = 1; r <= maxScan; r++) {
@@ -172,8 +199,9 @@ function detectHeaderRow(worksheet: ExcelJS.Worksheet): number {
         score += 3;
       }
     }
-    if (score > bestScore) {
+    if (score > bestScore || (score === bestScore && labels.length > bestLabelCount)) {
       bestScore = score;
+      bestLabelCount = labels.length;
       bestRow = r;
     }
   }
@@ -192,8 +220,10 @@ function suggestColumnMapping(headers: string[]): ExcelColumnMapping {
 
   const businessDate = findHeader([
     /^date$/i,
+    /^bill\s*date$/i,
     /incentive\s*date/i,
     /business\s*date/i,
+    /bill\s*date/i,
     /txn\s*date/i,
     /entry\s*date/i,
     /report\s*date/i,
@@ -211,6 +241,8 @@ function suggestColumnMapping(headers: string[]): ExcelColumnMapping {
       /salesman\s*no/i,
       /salesman\s*id/i,
       /sales[\s_-]*(id|code|no)/i,
+      /^person[\s_-]*no\.?$/i,
+      /person[\s_-]*(no\.?|id|code)/i,
     ],
     [empIdExplicit].filter(Boolean),
   );
@@ -218,69 +250,78 @@ function suggestColumnMapping(headers: string[]): ExcelColumnMapping {
   const saleId = empIdExplicit && saleIdExplicit ? saleIdExplicit : '';
 
   const employeeName = findHeader([
+    /^sales\s*person$/i,
     /sales\s*person\s*name/i,
     /salesman\s*name/i,
     /emp(loyee)?[\s_-]*name/i,
     /staff[\s_-]*name/i,
+    /\bsales\s*person\b/i,
   ]);
   const branchCode = findHeader(
-    [/^name$/i, /branch[\s_-]*(code|id|name)?/i, /store/i, /location/i],
+    [/^name$/i, /^site\s*name$/i, /branch[\s_-]*(code|id|name)?/i, /\bsite\b/i, /store/i, /location/i],
     [employeeName, employeeId, saleId].filter(Boolean),
   );
 
   const used = [businessDate, employeeId, saleId, employeeName, branchCode].filter(Boolean);
+  const saleMetricCols = headers.filter(
+    (h) => SALE_AMT_COLUMN_REGEX.test(h) || SALE_QTY_COLUMN_REGEX.test(h),
+  );
+  const excludeForIncentives = [...used, ...saleMetricCols];
 
-  // Exact incentive component matching (supports both new slab names and ERP headers)
+  // Exact incentive component matching (supports standard ERP slabs + Pivot group banners, while ignoring Sale Qty / Sale Amt columns)
   const comp1 = findHeader(
     [
       /new\s*items?\s*sale/i,
       /incentive\s*new\s*quantity\s*wise/i,
+      /qty\.?\s*wise/i,
       /new\s*quantity/i,
       /component\s*1/i,
     ],
-    used,
+    excludeForIncentives,
   );
   const comp2 = findHeader(
-    [/old\s*items?\s*sale/i, /old\s+(?:item\s+)?incentive/i, /component\s*2/i],
-    [...used, comp1].filter(Boolean),
+    [/old\s*items?\s*sale/i, /5%\s*old/i, /old\s+(?:item\s+)?incentive/i, /component\s*2/i],
+    [...excludeForIncentives, comp1].filter(Boolean),
   );
   const comp3 = findHeader(
     [
       /other\s*items?\s*sale/i,
+      /0\.?50?\s*%?\s*(?:incentive)?/i,
       /incentive\s*[-–]?\s*0\.?50?%/i,
-      /0\.?50?%/i,
       /component\s*3/i,
     ],
-    [...used, comp1, comp2].filter(Boolean),
+    [...excludeForIncentives, comp1, comp2].filter(Boolean),
   );
 
-  // Pair each section's preceding Sale Amt & Sale Qty columns positionally (supports both "Sale Amt, Sale Qty" and "Sale Qty, Sale Amt")
-  const findSectionSaleCols = (
-    compHeader: string,
-    afterIdx: number,
-    usedSaleCols: string[],
-  ): { amt: string; qty: string; endIdx: number } => {
-    const compIdx = compHeader ? headers.indexOf(compHeader) : -1;
-    if (compIdx <= 0) return { amt: '', qty: '', endIdx: afterIdx };
+  // Pair each section's preceding Sale Amt & Sale Qty columns in actual left-to-right column order
+  // (works whether sheets order slabs as New/Old/0.50 OR 0.50/5% OLD/Qty. Wise, and whether Amt or Qty comes first)
+  const sectionsByColIdx = (
+    [
+      { slot: 1 as const, col: comp1, idx: comp1 ? headers.indexOf(comp1) : -1 },
+      { slot: 2 as const, col: comp2, idx: comp2 ? headers.indexOf(comp2) : -1 },
+      { slot: 3 as const, col: comp3, idx: comp3 ? headers.indexOf(comp3) : -1 },
+    ] as const
+  )
+    .filter((item) => item.idx > 0)
+    .sort((a, b) => a.idx - b.idx);
+
+  const pairedSaleCols: Record<1 | 2 | 3, { amt: string; qty: string }> = {
+    1: { amt: '', qty: '' },
+    2: { amt: '', qty: '' },
+    3: { amt: '', qty: '' },
+  };
+  const usedSaleCols: string[] = [];
+  let afterIdx = -1;
+  for (const sec of sectionsByColIdx) {
     const startIdx = Math.max(0, afterIdx + 1);
-    const slice = headers.slice(startIdx, compIdx).filter((h) => !usedSaleCols.includes(h));
+    const slice = headers.slice(startIdx, sec.idx).filter((h) => !usedSaleCols.includes(h));
     const amt = slice.find((h) => SALE_AMT_COLUMN_REGEX.test(h)) || '';
     const qty = slice.find((h) => SALE_QTY_COLUMN_REGEX.test(h)) || '';
-    return { amt, qty, endIdx: compIdx };
-  };
-
-  const usedSaleCols: string[] = [];
-  const sec1 = findSectionSaleCols(comp1, -1, usedSaleCols);
-  if (sec1.amt) usedSaleCols.push(sec1.amt);
-  if (sec1.qty) usedSaleCols.push(sec1.qty);
-
-  const sec2 = findSectionSaleCols(comp2, sec1.endIdx, usedSaleCols);
-  if (sec2.amt) usedSaleCols.push(sec2.amt);
-  if (sec2.qty) usedSaleCols.push(sec2.qty);
-
-  const sec3 = findSectionSaleCols(comp3, sec2.endIdx, usedSaleCols);
-  if (sec3.amt) usedSaleCols.push(sec3.amt);
-  if (sec3.qty) usedSaleCols.push(sec3.qty);
+    if (amt) usedSaleCols.push(amt);
+    if (qty) usedSaleCols.push(qty);
+    pairedSaleCols[sec.slot] = { amt, qty };
+    afterIdx = sec.idx;
+  }
 
   const allExcludedForFallback = [...used, comp1, comp2, comp3, ...usedSaleCols].filter(Boolean);
   const remainingCandidates = headers.filter(
@@ -300,12 +341,12 @@ function suggestColumnMapping(headers: string[]): ExcelColumnMapping {
     component1: comp1 || remainingCandidates[0] || '',
     component2: comp2 || remainingCandidates[1] || '',
     component3: comp3 || remainingCandidates[2] || '',
-    saleAmt1: sec1.amt,
-    saleQty1: sec1.qty,
-    saleAmt2: sec2.amt,
-    saleQty2: sec2.qty,
-    saleAmt3: sec3.amt,
-    saleQty3: sec3.qty,
+    saleAmt1: pairedSaleCols[1].amt,
+    saleQty1: pairedSaleCols[1].qty,
+    saleAmt2: pairedSaleCols[2].amt,
+    saleQty2: pairedSaleCols[2].qty,
+    saleAmt3: pairedSaleCols[3].amt,
+    saleQty3: pairedSaleCols[3].qty,
   };
 }
 
@@ -493,7 +534,21 @@ export async function parseExcelBuffer(
   const rawHeaders: { colIndex: number; name: string }[] = [];
   const excludedSalesColumns: string[] = [];
 
-  const seenHeaderCounts = new Map<string, number>();
+  // Extract ordered slab group labels from Row (headerRowNumber - 1) if this workbook uses a 2-row Pivot group header
+  const orderedSlabGroupLabels: string[] = [];
+  if (headerRowNumber > 1 && isSlabGroupBannerRow(worksheet, headerRowNumber - 1)) {
+    const groupRow = worksheet.getRow(headerRowNumber - 1);
+    groupRow.eachCell({ includeEmpty: false }, (cell) => {
+      const txt = String(extractCellPrimitive(cell.value) ?? '').trim();
+      if (txt && !orderedSlabGroupLabels.includes(txt)) {
+        orderedSlabGroupLabels.push(txt);
+      }
+    });
+  }
+
+  // First pass: collect raw header labels and count duplicates so repeated metric headers get their exact slab banner prefix
+  const rawHeaderCells: Array<{ colNumber: number; label: string }> = [];
+  const totalLabelCounts = new Map<string, number>();
   headerRow.eachCell({ includeEmpty: false }, (cell, colNumber) => {
     const label = String(extractCellPrimitive(cell.value) ?? '').trim();
     if (!label) return;
@@ -503,11 +558,32 @@ export async function parseExcelBuffer(
       }
       return;
     }
+    rawHeaderCells.push({ colNumber, label });
+    totalLabelCounts.set(label, (totalLabelCounts.get(label) || 0) + 1);
+  });
+
+  const isIdentityColumnLabel = (lbl: string): boolean =>
+    /^(site\s*name|branch|name|bill\s*date|date|sales\s*person|sales\s*person\s*name|person\s*no\.?|salesman\s*no|emp)/i.test(
+      lbl,
+    );
+
+  const seenHeaderCounts = new Map<string, number>();
+  for (const { colNumber, label } of rawHeaderCells) {
     const prevCount = seenHeaderCounts.get(label) || 0;
     seenHeaderCounts.set(label, prevCount + 1);
-    const uniqueName = prevCount === 0 ? label : `${label} (${prevCount + 1})`;
+    const totalCount = totalLabelCounts.get(label) || 1;
+    let uniqueName: string;
+    if (
+      totalCount > 1 &&
+      !isIdentityColumnLabel(label) &&
+      orderedSlabGroupLabels.length >= totalCount
+    ) {
+      uniqueName = `${orderedSlabGroupLabels[prevCount]} — ${label}`;
+    } else {
+      uniqueName = prevCount === 0 ? label : `${label} (${prevCount + 1})`;
+    }
     rawHeaders.push({ colIndex: colNumber, name: uniqueName });
-  });
+  }
 
   if (rawHeaders.length === 0) {
     throw new Error(`Row ${headerRowNumber} does not contain recognizable column headers.`);

@@ -2638,7 +2638,7 @@ test('41. firestore.rules enforces exact Salary Slip arithmetic & privacy isolat
   assert.ok(slipBlock, 'salary_slips match block must exist');
   assert.match(
     slipBlock[0],
-    /isActiveEmployee\(\) && isSalarySlipVisibleDoc\(existing\(\)\) && \(existing\(\)\.authUid == request\.auth\.uid \|\| existing\(\)\.employeeId == activeEmployeeId\(\)\)/,
+    /isActiveEmployee\(\)[\s\S]*resource != null\s*&& isSalarySlipVisibleDoc\(existing\(\)\)\s*&& \(existing\(\)\.authUid == request\.auth\.uid \|\| existing\(\)\.employeeId == activeEmployeeId\(\)\)/,
   );
   assert.match(
     slipBlock[0],
@@ -4531,12 +4531,13 @@ test('68. Firestore enforces Admin-only employee_columns sync (Bug #3), Vite avo
   assert.match(rulesText, /data\.customColumns\.size\(\) <= 25/);
   assert.match(rulesText, /data\.visibleColumns\.size\(\) <= 75/);
 
-  // 3. Bug #4 Guard: vite.config.ts must not eagerly pre-bundle heavy on-demand exceljs or pptxgenjs
+  // 3. Bug #4 Guard: vite.config.ts must not include unused pptxgenjs, and exceljs stays dynamically imported in src/
   const viteConfigText = fs.readFileSync(path.resolve(process.cwd(), 'vite.config.ts'), 'utf-8');
   const optimizeBlock = viteConfigText.match(/optimizeDeps:\s*\{[\s\S]*?\n    \},/);
   assert.ok(optimizeBlock, 'vite.config.ts should have optimizeDeps block');
-  assert.doesNotMatch(optimizeBlock[0], /'exceljs'/, 'exceljs must stay lazy-loaded, not eagerly pre-bundled');
   assert.doesNotMatch(optimizeBlock[0], /'pptxgenjs'/, 'pptxgenjs must not be eagerly pre-bundled in client Vite config');
+  const branchReportsSrc = fs.readFileSync(path.resolve(process.cwd(), 'src/services/branchReportsExportService.ts'), 'utf-8');
+  assert.doesNotMatch(branchReportsSrc, /^import\s+.*\s+from\s+['"]exceljs['"]/m, 'exceljs must stay dynamically imported via await import()');
 });
 
 // =========================================================================
@@ -8658,10 +8659,408 @@ test('105. Employee Portal top month selector strictly scopes daily/monthly ince
   );
 });
 
+// =========================================================================
+// TEST 106: Employee Portal Salary Slip Visibility, Direct Month Fetch & Rule Lookup Cap Fix
+// =========================================================================
+test('106. Salary slips allow direct deterministic single-doc fetch, short-circuit visibility updates before payroll lock lookup, sync in safe mini-batches, and expose Admin 1-click visibility unlock', () => {
+  const rulesSrc = fs.readFileSync(
+    path.resolve(process.cwd(), 'firestore.rules'),
+    'utf-8',
+  );
+  const slipMatchIdx = rulesSrc.indexOf('match /salary_slips/{slipId}');
+  assert.ok(slipMatchIdx > 0, 'firestore.rules must define match /salary_slips/{slipId}');
+  const slipBlock = rulesSrc.slice(slipMatchIdx, slipMatchIdx + 1700);
 
+  // 1) allow get must handle resource == null for deterministic own month slip IDs
+  assert.ok(
+    slipBlock.includes('resource == null') &&
+      slipBlock.includes("slipId.matches('^[0-9]{4}-[0-9]{2}__' + activeEmployeeId() + '$')"),
+    'salary_slips allow get must permit resource == null for employee own deterministic slipId',
+  );
 
+  // 2) allow update must short-circuit visibility/authUid-only updates BEFORE !isMonthPayrollLocked(...)
+  const hasOnlyIdx = slipBlock.indexOf(
+    "incoming().diff(existing()).affectedKeys().hasOnly(['authUid', 'employeeVisible', 'updatedAt'])",
+  );
+  const lockCheckIdx = slipBlock.indexOf('|| !isMonthPayrollLocked(existing().monthKey)');
+  assert.ok(
+    hasOnlyIdx > 0 && lockCheckIdx > hasOnlyIdx,
+    'salary_slips allow update must check hasOnly([authUid, employeeVisible, updatedAt]) BEFORE !isMonthPayrollLocked',
+  );
 
+  // 3) departmentVisibilityService must commit in safe 15-doc mini-batches and export 1-click helper
+  const visSrc = fs.readFileSync(
+    path.resolve(process.cwd(), 'src/services/departmentVisibilityService.ts'),
+    'utf-8',
+  );
+  assert.ok(
+    visSrc.includes('const MINI_BATCH = 15;'),
+    'savePortalVisibilitySettings must use safe 15-doc mini-batches instead of 380-doc batches',
+  );
+  assert.equal(
+    visSrc.includes('const BATCH_LIMIT = 380;'),
+    false,
+    'savePortalVisibilitySettings must not use 380-doc batches that exceed Firestore lookup caps',
+  );
+  assert.ok(
+    visSrc.includes('export async function enableSalarySlipMonthVisibility('),
+    'departmentVisibilityService must export enableSalarySlipMonthVisibility 1-click helper',
+  );
 
+  // 4) salarySlipService exports direct deterministic single-doc subscription for selectedMonth
+  const slipSvcSrc = fs.readFileSync(
+    path.resolve(process.cwd(), 'src/services/salarySlipService.ts'),
+    'utf-8',
+  );
+  assert.ok(
+    slipSvcSrc.includes('export function subscribeOwnSalarySlipForMonth('),
+    'salarySlipService must export subscribeOwnSalarySlipForMonth for deterministic direct-doc subscription',
+  );
 
+  // 5) EmployeePortal wires direct-doc fetch + salary hidden visibility banner
+  const portalSrc = fs.readFileSync(
+    path.resolve(process.cwd(), 'src/components/staff/EmployeePortal.tsx'),
+    'utf-8',
+  );
+  assert.ok(
+    portalSrc.includes('subscribeOwnSalarySlipForMonth('),
+    'EmployeePortal must wire subscribeOwnSalarySlipForMonth for selectedMonth',
+  );
+  assert.ok(
+    portalSrc.includes('isSelectedMonthSalaryHiddenByAdmin'),
+    'EmployeePortal must detect and surface when Payment Slip visibility hides selectedMonth',
+  );
 
+  // 6) Admin SalarySlipsManager wires 1-click visibility unlock banner
+  const adminSlipSrc = fs.readFileSync(
+    path.resolve(process.cwd(), 'src/components/admin/SalarySlipsManager.tsx'),
+    'utf-8',
+  );
+  assert.ok(
+    adminSlipSrc.includes('enableSalarySlipMonthVisibility'),
+    'SalarySlipsManager must wire enableSalarySlipMonthVisibility for 1-click staff visibility unlock',
+  );
+});
 
+// =========================================================================
+// TEST 107: Vite OptimizeDeps React Chunk Stability & ErrorBoundary Skew Recovery
+// =========================================================================
+test('107. vite.config.ts pre-stabilizes all client lazy deps (exceljs, jszip, react) to prevent duplicate React chunks, and ErrorBoundary recovers cleanly from stale module skew', () => {
+  const viteConfigText = fs.readFileSync(path.resolve(process.cwd(), 'vite.config.ts'), 'utf-8');
+  assert.ok(
+    viteConfigText.includes("dedupe: ['react', 'react-dom', 'react-is']"),
+    'vite.config.ts must deduplicate react, react-dom, and react-is',
+  );
+  const optimizeBlock = viteConfigText.match(/optimizeDeps:\s*\{[\s\S]*?\n    \},/);
+  assert.ok(optimizeBlock, 'vite.config.ts must declare optimizeDeps');
+  for (const pkg of ['react', 'react-dom', 'react-dom/client', 'exceljs', 'jszip']) {
+    assert.ok(
+      optimizeBlock[0].includes(`'${pkg}'`),
+      `optimizeDeps.include must include '${pkg}' so on-demand lazy loads never change Vite browserHash mid-session`,
+    );
+  }
+
+  // ErrorBoundary must detect React null-dispatcher / stale dynamic chunk skew and self-heal once
+  const errorBoundarySrc = fs.readFileSync(
+    path.resolve(process.cwd(), 'src/components/ErrorBoundary.tsx'),
+    'utf-8',
+  );
+  assert.ok(
+    errorBoundarySrc.includes('isStaleModuleSkewError') &&
+      errorBoundarySrc.includes("reading 'usestate'") &&
+      errorBoundarySrc.includes('STALE_RELOAD_STORAGE_KEY'),
+    'ErrorBoundary must detect stale module skew / React null dispatcher and perform single-shot auto-reload recovery',
+  );
+});
+
+// =========================================================================
+// TEST 108: ERP Pivot Incentive Format (0.50 / 5% OLD / Qty. Wise + Site Name / Bill Date / Person No.)
+// =========================================================================
+test('108. parseExcelBuffer and validateImportBatch support the ERP Pivot Incentive format (10.11.12_9e6eeeac.csv) with 2-row slab banners, Person No. Sale-ID lookup, negative returns, and exact totals', async () => {
+  const csvPath = path.resolve(process.cwd(), 'public/assets/aistudio/10.11.12_9e6eeeac.csv');
+  const buf = fs.readFileSync(csvPath);
+  const parsed = await parseExcelBuffer(buf, '10.11.12_9e6eeeac.csv');
+
+  assert.equal(parsed.headerRowNumber, 2, 'Row 2 (Site Name, Bill Date, ...) must win over Row 1 slab banner');
+  assert.equal(parsed.importType, 'DAILY');
+  assert.equal(parsed.periodStart, '2026-12-10');
+  assert.equal(parsed.periodEnd, '2026-12-13');
+  assert.equal(parsed.dateValidationError, null);
+  assert.equal(parsed.rawTotalRows, 95);
+  assert.equal(parsed.skippedBlankRows, 7, 'Must skip all 7 (blank) salesperson rows cleanly');
+  assert.equal(parsed.skippedSummaryRows, 1, 'Must skip Grand Total row');
+  assert.equal(parsed.totalRows, 87, 'Must parse all 87 valid employee-date rows');
+  assert.equal(parsed.swappedSaleSections, undefined, 'Sum of Sale Qty & Sum of Sale Net Amount must map accurately without swapping');
+
+  assert.equal(parsed.suggestedMapping.businessDate, 'Bill Date');
+  assert.equal(parsed.suggestedMapping.employeeId, 'Person No.');
+  assert.equal(parsed.suggestedMapping.employeeName, 'Sales Person');
+  assert.equal(parsed.suggestedMapping.branchCode, 'Site Name');
+  assert.equal(parsed.suggestedMapping.component1, 'Qty. Wise Incentive — Sum of Incentive');
+  assert.equal(parsed.suggestedMapping.component2, '5% OLD Incentive — Sum of Incentive');
+  assert.equal(parsed.suggestedMapping.component3, '0.50 Incentive — Sum of Incentive');
+  assert.equal(parsed.suggestedMapping.saleAmt1, 'Qty. Wise Incentive — Sum of Sale Net Amount');
+  assert.equal(parsed.suggestedMapping.saleQty1, 'Qty. Wise Incentive — Sum of Sale Qty');
+  assert.equal(parsed.suggestedMapping.saleAmt2, '5% OLD Incentive — Sum of Sale Net Amount');
+  assert.equal(parsed.suggestedMapping.saleQty2, '5% OLD Incentive — Sum of Sale Qty');
+  assert.equal(parsed.suggestedMapping.saleAmt3, '0.50 Incentive — Sum of Sale Net Amount');
+  assert.equal(parsed.suggestedMapping.saleQty3, '0.50 Incentive — Sum of Sale Qty');
+
+  // Verify branch + employee validation with BARAMATI MOTIBAG -> BARAMATI MOTIBAGH alias and Person No. Sale-ID match
+  const motibagBranch = BRANCHES.find((b) => b.branchName.toUpperCase().includes('MOTIBAG')) || BRANCHES[0];
+  const lonandBranch: Branch = {
+    branchId: 'LONAND',
+    branchCode: 'LONAND',
+    branchName: 'LONAND',
+    city: 'Lonand',
+    active: true,
+    createdAt: '2026-10-01T00:00:00.000Z',
+    updatedAt: '2026-10-01T00:00:00.000Z',
+  };
+  const testBranches: Branch[] = [...BRANCHES, lonandBranch];
+  const testEmployees: Employee[] = [
+    {
+      ...EMPLOYEES[0],
+      employeeId: 'EMP_ASHA',
+      saleId: '355',
+      fullName: 'ASHA ABAJI CHAVAN',
+      branchId: motibagBranch.branchId,
+      branchName: motibagBranch.branchName,
+      status: 'ACTIVE',
+    },
+    {
+      ...EMPLOYEES[0],
+      employeeId: 'EMP_ARCHANA',
+      saleId: '861',
+      fullName: 'ARCHANA ABHIJIT SHELKE',
+      branchId: lonandBranch.branchId,
+      branchName: lonandBranch.branchName,
+      status: 'ACTIVE',
+    },
+  ];
+
+  const validation = validateImportBatch({
+    periodStart: parsed.periodStart,
+    periodEnd: parsed.periodEnd,
+    rawBannerDateText: parsed.reportDateRangeText,
+    rawTotalRows: parsed.rawTotalRows,
+    skippedBlankRows: parsed.skippedBlankRows,
+    skippedSummaryRows: parsed.skippedSummaryRows,
+    mapping: parsed.suggestedMapping,
+    rows: parsed.rows,
+    branches: testBranches,
+    employees: testEmployees,
+    publishedIncentives: [],
+  });
+
+  // Exact sheet paise totals across all 87 non-blank rows
+  assert.equal(validation.metrics.sheetComponent1Paise, 440117, 'Qty. Wise total must equal Rs. 4,401.17');
+  assert.equal(validation.metrics.sheetComponent2Paise, 113092, '5% OLD total must equal Rs. 1,130.92');
+  assert.equal(validation.metrics.sheetComponent3Paise, 77501, '0.50 Incentive non-blank total must equal Rs. 775.01');
+  assert.equal(validation.missingBranches.length, 0, 'BARAMATI MOTIBAG and LONAND must resolve with zero missing branches');
+
+  // Matched employees & negative return row validation
+  const ashaRows = validation.rows.filter((r) => r.employeeId === 'EMP_ASHA');
+  assert.equal(ashaRows.length, 2, 'ASHA ABAJI CHAVAN (Person No. 355) must match on both 10-12-2026 and 13-12-2026');
+  assert.equal(ashaRows[0].validationStatus, 'VALID');
+  assert.equal(ashaRows[0].component3Paise, 522, '5.219 rounds to 522 paise');
+  assert.equal(ashaRows[0].component1Paise, 238, '2.38 equals 238 paise');
+
+  const negativeReturnRow = validation.rows.find(
+    (r) => r.employeeId === 'EMP_ARCHANA' && r.businessDate === '2026-12-11',
+  );
+  assert.ok(negativeReturnRow, 'Must retain negative return row for ARCHANA ABHIJIT SHELKE on 2026-12-11');
+  assert.equal(negativeReturnRow.validationStatus, 'VALID');
+  assert.equal(negativeReturnRow.component1Paise, -619);
+  assert.equal(negativeReturnRow.saleAmt1Paise, -123714);
+  assert.equal(negativeReturnRow.saleQty1, -1);
+
+  // Verify 1-click preset button wired in ExcelImportWorkflow
+  const workflowSrc = fs.readFileSync(
+    path.resolve(process.cwd(), 'src/components/admin/ExcelImportWorkflow.tsx'),
+    'utf-8',
+  );
+  assert.ok(
+    workflowSrc.includes('handleLoadAttachedDecSheet') &&
+      workflowSrc.includes('/assets/aistudio/10.11.12_9e6eeeac.csv'),
+    'ExcelImportWorkflow must wire 1-click loader for the attached 10–13 Dec 2026 sheet',
+  );
+});
+
+// =========================================================================
+// TEST 109: Mandatory Mobile Number & Residential Address Gate on Login (Employee ID 3066 & Dynamic Codes)
+// =========================================================================
+test('109. Mandatory Mobile No. & Address login gate enforces verification for Employee ID 3066, dynamic Admin codes, and per-employee flag', async () => {
+  const {
+    DEFAULT_MANDATORY_CONTACT_EMPLOYEE_CODES,
+    isValidEmployeeAddress,
+    isValidIndianMobile,
+    matchesEmployeeMandatoryCodeList,
+    normalizeIndianMobile,
+    normalizeMandatoryContactCodes,
+    requiresMandatoryEmployeeContactInfo,
+  } = await import('../src/lib/departmentLeaderboardEngine.ts');
+
+  // 1. Default mandatory codes include 3066 & normalizer sanitizes comma/space-separated codes cleanly
+  assert.deepEqual([...DEFAULT_MANDATORY_CONTACT_EMPLOYEE_CODES], ['3066']);
+  assert.deepEqual(normalizeMandatoryContactCodes(undefined), ['3066']);
+  assert.deepEqual(normalizeMandatoryContactCodes('3066, 4125 hom3099; 3066'), [
+    '3066',
+    '4125',
+    'HOM3099',
+  ]);
+
+  // 2. Strict 10-digit Indian mobile & non-placeholder English/Marathi address validation
+  assert.equal(normalizeIndianMobile('+91 98765-43210'), '9876543210');
+  assert.equal(normalizeIndianMobile('09876543210'), '9876543210');
+  assert.equal(isValidIndianMobile('9876543210'), true);
+  assert.equal(isValidIndianMobile('1234567890'), false);
+  assert.equal(isValidIndianMobile('98765'), false);
+
+  assert.equal(isValidEmployeeAddress(''), false);
+  assert.equal(isValidEmployeeAddress('NA'), false);
+  assert.equal(isValidEmployeeAddress('---'), false);
+  assert.equal(isValidEmployeeAddress('Pune'), false);
+  assert.equal(isValidEmployeeAddress('Station Road, Baramati, Dist. Pune 413102'), true);
+  assert.equal(isValidEmployeeAddress('मु. पो. फलटण, ता. फलटण, जि. सातारा ४१५५२३'), true);
+
+  // 3. Employee ID 3066 (via employeeId, saleId, or HOM3066/EMP3066) requires mandatory fill on login
+  assert.equal(
+    matchesEmployeeMandatoryCodeList({ employeeId: '3066', loginId: 'HOM3066' }, ['3066']),
+    true,
+  );
+  assert.equal(
+    matchesEmployeeMandatoryCodeList({ employeeId: 'EMP099', saleId: '3066', loginId: 'HOM099' }, ['3066']),
+    true,
+  );
+  assert.equal(
+    matchesEmployeeMandatoryCodeList({ employeeId: '30661', loginId: 'HOM30661' }, ['3066']),
+    false,
+  );
+
+  // Blank phone/address -> Gate ACTIVE
+  assert.equal(
+    requiresMandatoryEmployeeContactInfo({
+      status: 'ACTIVE',
+      employeeId: '3066',
+      loginId: 'HOM3066',
+      phone: '',
+      address: '',
+    }),
+    true,
+  );
+
+  // Even pre-filled imported values without employee verification timestamp -> Gate ACTIVE for 3066
+  assert.equal(
+    requiresMandatoryEmployeeContactInfo({
+      status: 'ACTIVE',
+      employeeId: '3066',
+      loginId: 'HOM3066',
+      phone: '9876543210',
+      address: 'Old HR Import Text Address',
+    }),
+    true,
+  );
+
+  // Completed & verified through gate -> Gate CLEARED
+  assert.equal(
+    requiresMandatoryEmployeeContactInfo({
+      status: 'ACTIVE',
+      employeeId: '3066',
+      loginId: 'HOM3066',
+      phone: '9876543210',
+      address: 'Main Road, Baramati, Pune',
+      requireContactInfoOnLogin: false,
+      contactInfoVerifiedAt: '2026-12-16T05:45:00.000Z',
+    }),
+    false,
+  );
+
+  // Dynamic code added by Super Admin (e.g. '4125') or per-employee flag -> Gate ACTIVE
+  assert.equal(
+    requiresMandatoryEmployeeContactInfo(
+      {
+        status: 'ACTIVE',
+        employeeId: '4125',
+        loginId: 'HOM4125',
+        phone: '',
+        address: '',
+      },
+      ['3066', '4125'],
+    ),
+    true,
+  );
+  assert.equal(
+    requiresMandatoryEmployeeContactInfo({
+      status: 'ACTIVE',
+      employeeId: '9001',
+      loginId: 'HOM9001',
+      phone: '9876543210',
+      address: 'Main Road, Phaltan, Satara',
+      requireContactInfoOnLogin: true,
+    }),
+    true,
+  );
+
+  // Inactive or unlisted employee -> Gate INACTIVE
+  assert.equal(
+    requiresMandatoryEmployeeContactInfo({
+      status: 'INACTIVE',
+      employeeId: '3066',
+      loginId: 'HOM3066',
+      phone: '',
+      address: '',
+    }),
+    false,
+  );
+  assert.equal(
+    requiresMandatoryEmployeeContactInfo({
+      status: 'ACTIVE',
+      employeeId: '1001',
+      loginId: 'HOM1001',
+      phone: '',
+      address: '',
+    }),
+    false,
+  );
+
+  // 4. Verify firestore.rules permits self-update of contactInfoVerifiedAt + requireContactInfoOnLogin==false
+  //    and whitelists mandatoryContactEmployeeCodes in portal_settings/visibility
+  const rulesText = fs
+    .readFileSync(path.resolve(process.cwd(), 'firestore.rules'), 'utf-8')
+    .replace(/\/\/[^\n]*/g, '');
+  const selfUpdateFn = rulesText.match(/function isValidEmployeeSelfUpdate\(oldData, newData\)\s*\{[\s\S]*?\n    \}/);
+  assert.ok(selfUpdateFn, 'isValidEmployeeSelfUpdate must exist');
+  assert.ok(
+    selfUpdateFn[0].includes("'requireContactInfoOnLogin'") &&
+      selfUpdateFn[0].includes('newData.requireContactInfoOnLogin == false') &&
+      selfUpdateFn[0].includes("'contactInfoVerifiedAt'"),
+    'isValidEmployeeSelfUpdate must allow clearing requireContactInfoOnLogin=false and setting contactInfoVerifiedAt',
+  );
+  const visFn = rulesText.match(/function isValidPortalVisibilitySettings\(data\)\s*\{[\s\S]*?\n    \}/);
+  assert.ok(
+    visFn && visFn[0].includes("'mandatoryContactEmployeeCodes'"),
+    'isValidPortalVisibilitySettings must whitelist mandatoryContactEmployeeCodes',
+  );
+
+  // 5. Verify EmployeePortal & EmployeeMaster integration
+  const portalSrc = fs.readFileSync(
+    path.resolve(process.cwd(), 'src/components/staff/EmployeePortal.tsx'),
+    'utf-8',
+  );
+  assert.ok(portalSrc.includes('requiresMandatoryEmployeeContactInfo('));
+  assert.ok(portalSrc.includes('<MandatoryContactGate'));
+  assert.ok(
+    portalSrc.includes(
+      'const isPortalGateActive = requiresFirstLoginPasswordChange || requiresMandatorySelfiePhoto;',
+    ),
+    'Preserve existing isPortalGateActive gate invariant',
+  );
+
+  const empMasterSrc = fs.readFileSync(
+    path.resolve(process.cwd(), 'src/components/admin/EmployeeMaster.tsx'),
+    'utf-8',
+  );
+  assert.ok(empMasterSrc.includes('saveMandatoryContactEmployeeCodes'));
+  assert.ok(empMasterSrc.includes('requireContactInfoOnLogin'));
+});

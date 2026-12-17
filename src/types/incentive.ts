@@ -109,6 +109,8 @@ export interface Employee {
   status: 'ACTIVE' | 'INACTIVE';
   mustChangePassword: boolean;
   credentialsProvisioned: boolean;
+  requireContactInfoOnLogin?: boolean;
+  contactInfoVerifiedAt?: string;
   createdAt: string;
   updatedAt: string;
 }
@@ -472,6 +474,7 @@ export interface PortalVisibilitySettings {
   visibleMonths: string[]; // YYYY-MM array (bounded <= 48) for Incentives
   salarySlipMode?: VisibilityMode; // Independent mode for Payment / Salary Slips (defaults to mode)
   salarySlipVisibleMonths?: string[]; // Independent YYYY-MM array (<= 48) for Payment / Salary Slips
+  mandatoryContactEmployeeCodes?: string[]; // Bounded <= 100 employee codes (default ['3066']) requiring Mobile & Address on login
   updatedByEmail: string;
   updatedAt: string;
 }

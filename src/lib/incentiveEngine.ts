@@ -707,9 +707,10 @@ export function validateImportBatch(params: {
     return true;
   };
 
-  const preferSaleIdLookup = /sell[\s_-]*(id|code|no)|sale[\s_-]*(id|code|no)|salesman/i.test(
-    params.mapping.employeeId || '',
-  );
+  const preferSaleIdLookup =
+    /sell[\s_-]*(id|code|no)|sale[\s_-]*(id|code|no)|salesman|person[\s_-]*(no\.?|id|code)/i.test(
+      params.mapping.employeeId || '',
+    );
 
   // Also detect any unmapped ID columns in the sheet so if the user has both Employee ID and Sales ID columns and fills either one, it resolves seamlessly
   const sampleRowKeys = params.rows[0] ? Object.keys(params.rows[0].raw) : [];
@@ -722,7 +723,7 @@ export function validateImportBatch(params: {
     sampleRowKeys.find(
       (k) =>
         k !== autoEmpIdCol &&
-        /sell[\s_-]*(id|code|no)|sale[\s_-]*(id|code|no)|salesman[\s_-]*(no|id|code)?|sales[\s_-]*(id|code|no)/i.test(
+        /sell[\s_-]*(id|code|no)|sale[\s_-]*(id|code|no)|salesman[\s_-]*(no|id|code)?|sales[\s_-]*(id|code|no)|person[\s_-]*(no\.?|id|code)/i.test(
           k,
         ),
     ) ||

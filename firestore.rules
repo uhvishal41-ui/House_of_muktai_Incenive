@@ -266,7 +266,8 @@ service cloud.firestore {
           'phone', 'alternatePhone', 'personalEmail', 'address', 'permanentAddress',
           'emergencyContactName', 'emergencyContact', 'nomineeName', 'nomineeRelation', 'hrRemarks',
           'customFields',
-          'role', 'isBranchManager', 'status', 'mustChangePassword', 'credentialsProvisioned', 'createdAt', 'updatedAt'
+          'role', 'isBranchManager', 'status', 'mustChangePassword', 'credentialsProvisioned',
+          'requireContactInfoOnLogin', 'contactInfoVerifiedAt', 'createdAt', 'updatedAt'
         ])
         && isValidId(data.employeeId)
         && isOptionalString(data, 'saleId', 40)
@@ -294,6 +295,8 @@ service cloud.firestore {
         && (data.status == 'ACTIVE' || data.status == 'INACTIVE')
         && data.mustChangePassword is bool
         && data.credentialsProvisioned is bool
+        && isOptionalBool(data, 'requireContactInfoOnLogin')
+        && isOptionalString(data, 'contactInfoVerifiedAt', 40)
         && isNonEmptyString(data.createdAt, 40)
         && isNonEmptyString(data.updatedAt, 40);
     }
@@ -314,12 +317,15 @@ service cloud.firestore {
         && (!('createdAt' in oldData) || newData.createdAt == oldData.createdAt)
         && newData.diff(oldData).affectedKeys().hasOnly([
           'phone', 'address', 'emergencyContact',
-          'mustChangePassword', 'photoDataUrl', 'updatedAt'
+          'mustChangePassword', 'photoDataUrl',
+          'requireContactInfoOnLogin', 'contactInfoVerifiedAt', 'updatedAt'
         ])
         && (!newData.diff(oldData).affectedKeys().hasAny(['phone']) || (newData.phone is string && newData.phone.size() <= 24))
         && (!newData.diff(oldData).affectedKeys().hasAny(['address']) || (newData.address is string && newData.address.size() <= 240))
         && (!newData.diff(oldData).affectedKeys().hasAny(['emergencyContact']) || (newData.emergencyContact is string && newData.emergencyContact.size() <= 120))
         && (!newData.diff(oldData).affectedKeys().hasAny(['mustChangePassword']) || newData.mustChangePassword is bool)
+        && (!newData.diff(oldData).affectedKeys().hasAny(['requireContactInfoOnLogin']) || newData.requireContactInfoOnLogin == false)
+        && (!newData.diff(oldData).affectedKeys().hasAny(['contactInfoVerifiedAt']) || isNonEmptyString(newData.contactInfoVerifiedAt, 40))
         && (!newData.diff(oldData).affectedKeys().hasAny(['photoDataUrl']) || (
           newData.photoDataUrl is string
           && newData.photoDataUrl.size() >= 30
@@ -794,7 +800,8 @@ service cloud.firestore {
     function isValidPortalVisibilitySettings(data) {
       return data.keys().hasAll(['settingId', 'mode', 'visibleMonths', 'updatedByEmail', 'updatedAt'])
         && data.keys().hasOnly([
-          'settingId', 'mode', 'visibleMonths', 'salarySlipMode', 'salarySlipVisibleMonths', 'updatedByEmail', 'updatedAt'
+          'settingId', 'mode', 'visibleMonths', 'salarySlipMode', 'salarySlipVisibleMonths',
+          'mandatoryContactEmployeeCodes', 'updatedByEmail', 'updatedAt'
         ])
         && data.settingId == 'visibility'
         && (data.mode == 'ALL' || data.mode == 'SELECTED')
@@ -820,6 +827,21 @@ service cloud.firestore {
                 data.salarySlipVisibleMonths[0] is string
                 && data.salarySlipVisibleMonths[0].size() == 7
                 && data.salarySlipVisibleMonths[0].matches('^[0-9]{4}-[0-9]{2}$')
+              )
+            )
+          )
+        )
+        && (
+          !('mandatoryContactEmployeeCodes' in data)
+          || (
+            data.mandatoryContactEmployeeCodes is list
+            && data.mandatoryContactEmployeeCodes.size() <= 100
+            && (
+              data.mandatoryContactEmployeeCodes.size() == 0
+              || (
+                data.mandatoryContactEmployeeCodes[0] is string
+                && data.mandatoryContactEmployeeCodes[0].size() >= 1
+                && data.mandatoryContactEmployeeCodes[0].size() <= 40
               )
             )
           )
@@ -1743,7 +1765,8 @@ service cloud.firestore {
             && isValidPortalVisibilitySettings(incoming())
             && incoming().settingId == existing().settingId
             && incoming().diff(existing()).affectedKeys().hasOnly([
-              'mode', 'visibleMonths', 'salarySlipMode', 'salarySlipVisibleMonths', 'updatedByEmail', 'updatedAt'
+              'mode', 'visibleMonths', 'salarySlipMode', 'salarySlipVisibleMonths',
+              'mandatoryContactEmployeeCodes', 'updatedByEmail', 'updatedAt'
             ])
           )
           || (
@@ -1839,7 +1862,20 @@ service cloud.firestore {
     match /salary_slips/{slipId} {
       allow get: if isValidId(slipId) && (
         isSuperAdmin()
-        || (isActiveEmployee() && isSalarySlipVisibleDoc(existing()) && (existing().authUid == request.auth.uid || existing().employeeId == activeEmployeeId()))
+        || (
+          isActiveEmployee()
+          && (
+            (
+              resource == null
+              && slipId.matches('^[0-9]{4}-[0-9]{2}__' + activeEmployeeId() + '$')
+            )
+            || (
+              resource != null
+              && isSalarySlipVisibleDoc(existing())
+              && (existing().authUid == request.auth.uid || existing().employeeId == activeEmployeeId())
+            )
+          )
+        )
       );
       allow list: if isSuperAdmin()
         || (isActiveEmployee() && isSalarySlipVisibleDoc(resource.data) && (resource.data.authUid == request.auth.uid || resource.data.employeeId == activeEmployeeId()));
@@ -1852,8 +1888,8 @@ service cloud.firestore {
         && incoming().employeeId == existing().employeeId
         && (!('uploadedAt' in existing()) || !(existing().uploadedAt is string) || existing().uploadedAt == '' || incoming().uploadedAt == existing().uploadedAt)
         && (
-          !isMonthPayrollLocked(existing().monthKey)
-          || incoming().diff(existing()).affectedKeys().hasOnly(['authUid', 'employeeVisible', 'updatedAt'])
+          incoming().diff(existing()).affectedKeys().hasOnly(['authUid', 'employeeVisible', 'updatedAt'])
+          || !isMonthPayrollLocked(existing().monthKey)
         );
       allow delete: if isValidId(slipId) && isSuperAdmin() && !isMonthPayrollLocked(existing().monthKey);
     }
