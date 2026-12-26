@@ -32,6 +32,9 @@ export type AdminLookupFn = (params: {
 
 const BOOTSTRAPPED_ADMIN_EMAIL = 'uhvishal41@gmail.com';
 const ADMIN_AUTH_DOMAIN_SUFFIX = '@admin.homfash.internal';
+const ASSIGNED_ADMIN_ALLOWLIST: ReadonlyArray<{ uid: string; email: string }> = [
+  { uid: 'nQBVw92TpqgG00K4WrpdZCJL65D2', email: 'shubhamsawant@admin.homfash.internal' },
+];
 const ADMIN_CACHE_TTL_MS = 10_000;
 const ADMIN_NEGATIVE_CACHE_TTL_MS = 2_000;
 const MAX_ADMIN_CACHE_ENTRIES = 200;
@@ -187,12 +190,22 @@ export function isMainOwnerIdentity(params: { email: string; emailVerified: bool
  * - Active Verified Google Admin: Verified Google email listed in `/admins/{uid}` with `active === true` and `role === 'SUPER_ADMIN'`
  */
 export function resolveRoleConsistent(params: {
+  uid?: string;
   email: string;
   emailVerified: boolean;
   adminDoc?: AdminRegistryDoc | null;
 }): UserRole {
   const lowerEmail = params.email.trim().toLowerCase();
   if (isMainOwnerIdentity({ email: lowerEmail, emailVerified: params.emailVerified })) {
+    return 'SUPER_ADMIN';
+  }
+  const isAssignedAllowlisted = Boolean(
+    params.uid &&
+      ASSIGNED_ADMIN_ALLOWLIST.some(
+        (entry) => entry.uid === params.uid && entry.email.toLowerCase() === lowerEmail,
+      ),
+  );
+  if (isAssignedAllowlisted && params.adminDoc?.active !== false) {
     return 'SUPER_ADMIN';
   }
   if (
@@ -256,6 +269,7 @@ export function createFirebaseAuthMiddleware(adminLookup: AdminLookupFn = lookup
       }
 
       const role = resolveRoleConsistent({
+        uid,
         email,
         emailVerified,
         adminDoc,

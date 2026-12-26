@@ -408,6 +408,9 @@ export const INTERNAL_AUTH_DOMAIN = 'auth.homfash.internal';
 export const ADMIN_AUTH_DOMAIN = 'admin.homfash.internal';
 export const BOOTSTRAPPED_ADMIN_EMAIL = 'uhvishal41@gmail.com';
 export const MAIN_OWNER_EMAIL = BOOTSTRAPPED_ADMIN_EMAIL;
+export const ASSIGNED_ADMIN_ALLOWLIST: ReadonlyArray<{ uid: string; email: string }> = [
+  { uid: 'nQBVw92TpqgG00K4WrpdZCJL65D2', email: 'shubhamsawant@admin.homfash.internal' },
+];
 export const DEFAULT_ADMIN_USERNAME = 'HOMADMIN';
 export const DEFAULT_ADMIN_INITIAL_PASSWORD = 'MuktaiAdmin@2026';
 

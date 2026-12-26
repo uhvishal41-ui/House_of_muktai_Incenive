@@ -61,10 +61,25 @@ service cloud.firestore {
         && adminData.active == true;
     }
 
-    // Operational Admin Gate: Main Owner OR Active Admin (Password or verified Google)
+    // Explicitly assigned operational Admin account (strict UID + email match; instantly revoked if active == false in /admins/{uid})
+    function isAuthorizedAssignedAdmin() {
+      return isSignedIn()
+        && request.auth.uid == 'nQBVw92TpqgG00K4WrpdZCJL65D2'
+        && 'email' in request.auth.token
+        && request.auth.token.email is string
+        && request.auth.token.email.lower() == 'shubhamsawant@admin.homfash.internal'
+        && (
+          !exists(/databases/$(database)/documents/admins/$(request.auth.uid))
+          || !('active' in get(/databases/$(database)/documents/admins/$(request.auth.uid)).data)
+          || get(/databases/$(database)/documents/admins/$(request.auth.uid)).data.active == true
+        );
+    }
+
+    // Operational Admin Gate: Main Owner OR Active Admin (Password, assigned Admin, or verified Google)
     function isSuperAdmin() {
       return isMainOwner()
         || isActivePasswordAdmin()
+        || isAuthorizedAssignedAdmin()
         || (
           isSignedIn()
           && 'email_verified' in request.auth.token

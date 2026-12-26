@@ -12,6 +12,7 @@ import {
 } from 'firebase/auth';
 import { doc, getDoc, getDocFromServer, onSnapshot } from 'firebase/firestore';
 import {
+  ASSIGNED_ADMIN_ALLOWLIST,
   adminUsernameToAuthEmail,
   adminUsernameToRotatedAuthEmail,
   auth,
@@ -130,6 +131,12 @@ async function resolveAdminAccess(currentUser: User): Promise<{
     };
   }
 
+  const isAssignedAllowlisted = ASSIGNED_ADMIN_ALLOWLIST.some(
+    (entry) =>
+      entry.uid === currentUser.uid &&
+      entry.email.toLowerCase() === (currentUser.email || '').trim().toLowerCase(),
+  );
+
   let snap;
   try {
     snap = await getDoc(doc(db, 'admins', currentUser.uid));
@@ -138,6 +145,14 @@ async function resolveAdminAccess(currentUser: User): Promise<{
       await currentUser.getIdToken(true).catch(() => undefined);
       snap = await getDocFromServer(doc(db, 'admins', currentUser.uid));
     } catch {
+      if (isAssignedAllowlisted) {
+        return {
+          isMainOwner: false,
+          isSuperAdmin: true,
+          adminAccount: null,
+          blockedReason: null,
+        };
+      }
       return {
         isMainOwner: false,
         isSuperAdmin: false,
@@ -150,6 +165,14 @@ async function resolveAdminAccess(currentUser: User): Promise<{
   }
 
   if (!snap.exists()) {
+    if (isAssignedAllowlisted) {
+      return {
+        isMainOwner: false,
+        isSuperAdmin: true,
+        adminAccount: null,
+        blockedReason: null,
+      };
+    }
     return {
       isMainOwner: false,
       isSuperAdmin: false,
@@ -165,13 +188,14 @@ async function resolveAdminAccess(currentUser: User): Promise<{
     data.role === 'SUPER_ADMIN' &&
     data.active === true &&
     data.authType === 'PASSWORD';
+  const isAssignedAuthorized = isAssignedAllowlisted && data.active !== false;
   const isGoogleAuthorized =
     !isPasswordAdminDomain &&
     currentUser.emailVerified === true &&
     data.role === 'SUPER_ADMIN' &&
     data.active === true;
 
-  if (isPasswordAuthorized || isGoogleAuthorized) {
+  if (isPasswordAuthorized || isAssignedAuthorized || isGoogleAuthorized) {
     return {
       isMainOwner: false,
       isSuperAdmin: true,
