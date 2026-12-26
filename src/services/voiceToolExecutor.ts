@@ -1981,11 +1981,19 @@ export async function executeVoiceToolCall(
       formData.append('file', file, entry.name);
 
       env.onLiveStatus(`"${entry.name}" एक्सेल सर्व्हरवर तपासत आहे...`);
-      const parseResp = await fetch('/api/v1/excel/parse', {
+      let parseResp = await fetch('/api/v1/excel/parse', {
         method: 'POST',
         headers: { Authorization: `Bearer ${token}` },
         body: formData,
       });
+      if (parseResp.status === 401 || parseResp.status === 403) {
+        const freshToken = await user.getIdToken(true);
+        parseResp = await fetch('/api/v1/excel/parse', {
+          method: 'POST',
+          headers: { Authorization: `Bearer ${freshToken}` },
+          body: formData,
+        });
+      }
       const parsed = (await parseResp.json().catch(() => ({}))) as ExcelParseResponse & {
         error?: string;
       };

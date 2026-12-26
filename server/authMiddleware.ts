@@ -2,6 +2,7 @@ import { createRemoteJWKSet, jwtVerify } from 'jose';
 import type { NextFunction, Request, Response } from 'express';
 import fs from 'fs';
 import path from 'path';
+import { fileURLToPath } from 'url';
 import type { UserRole } from '../src/types/incentive.ts';
 
 export interface VerifiedAuthUser {
@@ -32,10 +33,15 @@ export type AdminLookupFn = (params: {
 const BOOTSTRAPPED_ADMIN_EMAIL = 'uhvishal41@gmail.com';
 const ADMIN_AUTH_DOMAIN_SUFFIX = '@admin.homfash.internal';
 const ADMIN_CACHE_TTL_MS = 10_000;
+const ADMIN_NEGATIVE_CACHE_TTL_MS = 2_000;
 const MAX_ADMIN_CACHE_ENTRIES = 200;
 const adminLookupCache = new Map<string, { expiresAt: number; doc: AdminRegistryDoc | null }>();
 
-function setAdminCacheEntry(uid: string, doc: AdminRegistryDoc | null): void {
+function setAdminCacheEntry(
+  uid: string,
+  doc: AdminRegistryDoc | null,
+  ttlMs: number = ADMIN_CACHE_TTL_MS,
+): void {
   const now = Date.now();
   if (adminLookupCache.size >= MAX_ADMIN_CACHE_ENTRIES) {
     for (const [key, entry] of adminLookupCache.entries()) {
@@ -49,7 +55,7 @@ function setAdminCacheEntry(uid: string, doc: AdminRegistryDoc | null): void {
       adminLookupCache.delete(oldestKey);
     }
   }
-  adminLookupCache.set(uid, { expiresAt: now + ADMIN_CACHE_TTL_MS, doc });
+  adminLookupCache.set(uid, { expiresAt: now + ttlMs, doc });
 }
 
 interface FirebaseConfigInfo {
@@ -58,19 +64,25 @@ interface FirebaseConfigInfo {
 }
 
 function loadFirebaseConfig(): FirebaseConfigInfo {
-  try {
-    const configPath = path.resolve(process.cwd(), 'firebase-applet-config.json');
-    if (fs.existsSync(configPath)) {
-      const parsed = JSON.parse(fs.readFileSync(configPath, 'utf-8'));
-      return {
-        projectId: parsed.projectId ? String(parsed.projectId) : process.env.FIREBASE_PROJECT_ID || '',
-        databaseId: parsed.firestoreDatabaseId
-          ? String(parsed.firestoreDatabaseId)
-          : process.env.FIRESTORE_DATABASE_ID || '(default)',
-      };
+  const moduleDir = path.dirname(fileURLToPath(import.meta.url));
+  const candidatePaths = [
+    path.resolve(process.cwd(), 'firebase-applet-config.json'),
+    path.resolve(moduleDir, '..', 'firebase-applet-config.json'),
+  ];
+  for (const configPath of candidatePaths) {
+    try {
+      if (fs.existsSync(configPath)) {
+        const parsed = JSON.parse(fs.readFileSync(configPath, 'utf-8'));
+        return {
+          projectId: parsed.projectId ? String(parsed.projectId) : process.env.FIREBASE_PROJECT_ID || '',
+          databaseId: parsed.firestoreDatabaseId
+            ? String(parsed.firestoreDatabaseId)
+            : process.env.FIRESTORE_DATABASE_ID || '(default)',
+        };
+      }
+    } catch {
+      // Try next candidate path
     }
-  } catch {
-    // Fallback to environment variables
   }
   return {
     projectId: process.env.FIREBASE_PROJECT_ID || '',
@@ -85,7 +97,8 @@ const FIREBASE_JWKS = createRemoteJWKSet(
 /**
  * Queries Firestore REST API for `/admins/{uid}` using the caller's OWN verified Firebase ID token.
  * Zero IAM required — works identically on Starter Tier and enforces firestore.rules.
- * Fails closed (returns null) on 403, 404, or network errors.
+ * Retries transient errors once and avoids poisoning the cache on transient failures.
+ * Fails closed (returns null) on 403, 404, or persistent network errors.
  */
 export async function lookupAdminDocViaRest(params: {
   uid: string;
@@ -94,44 +107,66 @@ export async function lookupAdminDocViaRest(params: {
   databaseId: string;
 }): Promise<AdminRegistryDoc | null> {
   const cached = adminLookupCache.get(params.uid);
-  if (cached && cached.expiresAt > Date.now()) {
+  if (cached && cached.expiresAt > Date.now() && cached.doc !== null) {
     return cached.doc;
   }
 
-  try {
-    const encodedDb = encodeURIComponent(params.databaseId || '(default)');
-    const encodedUid = encodeURIComponent(params.uid);
-    const url = `https://firestore.googleapis.com/v1/projects/${encodeURIComponent(params.projectId)}/databases/${encodedDb}/documents/admins/${encodedUid}`;
-    const resp = await fetch(url, {
-      method: 'GET',
-      headers: {
-        Authorization: `Bearer ${params.idToken}`,
-        Accept: 'application/json',
-      },
-    });
+  const encodedDb = encodeURIComponent(params.databaseId || '(default)');
+  const encodedUid = encodeURIComponent(params.uid);
+  const url = `https://firestore.googleapis.com/v1/projects/${encodeURIComponent(params.projectId)}/databases/${encodedDb}/documents/admins/${encodedUid}`;
 
-    if (!resp.ok) {
-      setAdminCacheEntry(params.uid, null);
+  for (let attempt = 0; attempt < 2; attempt += 1) {
+    try {
+      const resp = await fetch(url, {
+        method: 'GET',
+        headers: {
+          Authorization: `Bearer ${params.idToken}`,
+          Accept: 'application/json',
+        },
+      });
+
+      if (!resp.ok) {
+        if ((resp.status === 429 || resp.status >= 500) && attempt === 0) {
+          await new Promise((r) => setTimeout(r, 200));
+          continue;
+        }
+        if (resp.status === 404) {
+          setAdminCacheEntry(params.uid, null, ADMIN_NEGATIVE_CACHE_TTL_MS);
+        } else {
+          console.warn(
+            `[authMiddleware] Admin registry lookup failed (uid=${params.uid}, status=${resp.status})`,
+          );
+        }
+        return null;
+      }
+
+      const json = (await resp.json()) as {
+        fields?: {
+          role?: { stringValue?: string };
+          active?: { booleanValue?: boolean };
+          authType?: { stringValue?: string };
+        };
+      };
+
+      const role = (json.fields?.role?.stringValue || '').trim();
+      const active = json.fields?.active?.booleanValue === true;
+      const authType = (json.fields?.authType?.stringValue || '').trim();
+      const doc = { role, active, ...(authType ? { authType } : {}) };
+      setAdminCacheEntry(
+        params.uid,
+        doc,
+        active && role === 'SUPER_ADMIN' ? ADMIN_CACHE_TTL_MS : ADMIN_NEGATIVE_CACHE_TTL_MS,
+      );
+      return doc;
+    } catch {
+      if (attempt === 0) {
+        await new Promise((r) => setTimeout(r, 200));
+        continue;
+      }
       return null;
     }
-
-    const json = (await resp.json()) as {
-      fields?: {
-        role?: { stringValue?: string };
-        active?: { booleanValue?: boolean };
-        authType?: { stringValue?: string };
-      };
-    };
-
-    const role = json.fields?.role?.stringValue || '';
-    const active = json.fields?.active?.booleanValue === true;
-    const authType = json.fields?.authType?.stringValue || '';
-    const doc = { role, active, ...(authType ? { authType } : {}) };
-    setAdminCacheEntry(params.uid, doc);
-    return doc;
-  } catch {
-    return null;
   }
+  return null;
 }
 
 export function clearAdminLookupCache(): void {

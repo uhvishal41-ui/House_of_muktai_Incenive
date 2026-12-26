@@ -34,10 +34,15 @@ service cloud.firestore {
     }
 
     function isValidPasswordAdminDoc(adminData) {
-      return adminData.role == 'SUPER_ADMIN'
+      return 'role' in adminData
+        && adminData.role == 'SUPER_ADMIN'
+        && 'active' in adminData
         && adminData.active == true
+        && 'authType' in adminData
         && adminData.authType == 'PASSWORD'
+        && 'email' in adminData
         && adminData.email is string
+        && 'email' in request.auth.token
         && request.auth.token.email is string
         && adminData.email.lower() == request.auth.token.email.lower();
     }
@@ -50,7 +55,9 @@ service cloud.firestore {
     }
 
     function isValidGoogleAdminDoc(adminData) {
-      return adminData.role == 'SUPER_ADMIN'
+      return 'role' in adminData
+        && adminData.role == 'SUPER_ADMIN'
+        && 'active' in adminData
         && adminData.active == true;
     }
 

@@ -309,10 +309,30 @@ export function ExcelImportWorkflow({
     });
   }, [validation, rowFilter]);
 
-  const getBearerHeader = async () => {
-    const token = await auth.currentUser?.getIdToken();
+  const getBearerHeader = async (forceRefresh = false) => {
+    const token = await auth.currentUser?.getIdToken(forceRefresh);
     if (!token) throw new Error('Super Admin authentication token unavailable.');
     return { Authorization: `Bearer ${token}` };
+  };
+
+  const fetchWithAdminAuthRetry = async (
+    url: string,
+    init: Omit<RequestInit, 'headers'> & { headers?: Record<string, string> },
+  ): Promise<Response> => {
+    const baseHeaders = init.headers || {};
+    const firstHeaders = await getBearerHeader(false);
+    const firstResp = await fetch(url, {
+      ...init,
+      headers: { ...baseHeaders, ...firstHeaders },
+    });
+    if ((firstResp.status === 401 || firstResp.status === 403) && auth.currentUser) {
+      const freshHeaders = await getBearerHeader(true);
+      return fetch(url, {
+        ...init,
+        headers: { ...baseHeaders, ...freshHeaders },
+      });
+    }
+    return firstResp;
   };
 
   const hasDateColumn = Boolean(mapping.businessDate);
@@ -386,13 +406,12 @@ export function ExcelImportWorkflow({
     setBusy(true);
     setFeedback(null);
     try {
-      const headers = await getBearerHeader();
       const activeEmployees = employees.filter((e) => e.status === 'ACTIVE').slice(0, 15);
       const today = getTodayIST();
 
-      const resp = await fetch('/api/v1/excel/sample-template', {
+      const resp = await fetchWithAdminAuthRetry('/api/v1/excel/sample-template', {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json', ...headers },
+        headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
           businessDate: today,
           periodStart: today,
@@ -455,13 +474,11 @@ export function ExcelImportWorkflow({
     setIncludeInactiveEmployees(false);
 
     try {
-      const headers = await getBearerHeader();
       const formData = new FormData();
       formData.append('file', file);
 
-      const resp = await fetch('/api/v1/excel/parse', {
+      const resp = await fetchWithAdminAuthRetry('/api/v1/excel/parse', {
         method: 'POST',
-        headers,
         body: formData,
       });
 
@@ -742,10 +759,9 @@ export function ExcelImportWorkflow({
 
     setBusy(true);
     try {
-      const headers = await getBearerHeader();
-      const resp = await fetch('/api/v1/excel/error-report', {
+      const resp = await fetchWithAdminAuthRetry('/api/v1/excel/error-report', {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json', ...headers },
+        headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
           rows: issueRows.map((r) => ({
             rowNumber: r.rowNumber,
@@ -812,10 +828,9 @@ export function ExcelImportWorkflow({
       }
 
       // Backend verification call before staging to Firestore
-      const headers = await getBearerHeader();
-      const verifyResp = await fetch('/api/v1/excel/validate', {
+      const verifyResp = await fetchWithAdminAuthRetry('/api/v1/excel/validate', {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json', ...headers },
+        headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
           periodStart: effectivePeriodStart,
           periodEnd: effectivePeriodEnd,
@@ -932,6 +947,11 @@ export function ExcelImportWorkflow({
         text: `Batch ${stagedBatch.batch.batchId} approved. Click "Publish Approved Incentives" to release ${formatImportTypeLabel(stagedBatch.batch.importType)} statements to employees.`,
       });
       await onRefresh();
+    } catch (err) {
+      setFeedback({
+        type: 'err',
+        text: err instanceof Error ? err.message : 'Failed to approve batch.',
+      });
     } finally {
       setBusy(false);
     }

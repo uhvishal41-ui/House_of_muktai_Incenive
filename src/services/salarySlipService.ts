@@ -767,50 +767,71 @@ export async function publishSalarySlipsBatch(params: {
     }
   }
 
-  // 1. Commit Salary Slips in safe 40-doc chunks with automatic per-slip self-healing fallback
-  for (let i = 0; i < slipOps.length; i += 40) {
-    const chunk = slipOps.slice(i, i + 40);
-    try {
-      const wb = writeBatch(db);
-      for (const op of chunk) {
-        wb.set(op.ref, op.data);
-      }
-      await wb.commit();
-    } catch {
-      // Self-heal per slip: re-read exact live immutable fields if the doc already exists in Firestore,
-      // and isolate any single offending slip with crystal-clear diagnostics.
-      for (const op of chunk) {
-        let payload = op.data;
-        let liveExists = false;
-        let liveMetaSummary = '';
+  // 1. Commit Salary Slips in safe 8-doc mini-batches (under Firestore's 20-lookup security-rule cap
+  // when non-Owner Admins trigger isSuperAdmin() + isMonthPayrollLocked() lookups), with automatic
+  // token refresh and per-slip self-healing fallback.
+  const SLIP_MINI_BATCH_SIZE = 8;
+  const SLIP_CONCURRENT_BATCHES = 4;
+  const slipChunks: Array<typeof slipOps> = [];
+  for (let i = 0; i < slipOps.length; i += SLIP_MINI_BATCH_SIZE) {
+    slipChunks.push(slipOps.slice(i, i + SLIP_MINI_BATCH_SIZE));
+  }
+
+  for (let c = 0; c < slipChunks.length; c += SLIP_CONCURRENT_BATCHES) {
+    const wave = slipChunks.slice(c, c + SLIP_CONCURRENT_BATCHES);
+    await Promise.all(
+      wave.map(async (chunk) => {
         try {
-          const liveSnap = await getDoc(op.ref);
-          liveExists = liveSnap.exists();
-          if (liveExists) {
-            const liveData = liveSnap.data() as Partial<SalarySlip>;
-            if (typeof liveData.uploadedAt === 'string' && liveData.uploadedAt.length > 0 && liveData.uploadedAt.length <= 40) {
-              payload = { ...payload, uploadedAt: liveData.uploadedAt };
-            }
-            liveMetaSummary = `, LiveDoc: exists(slipId=${String(liveData.slipId || '')}, empId=${String(liveData.employeeId || '')}, month=${String(liveData.monthKey || '')}, uploadedAtMatch=${liveData.uploadedAt === payload.uploadedAt})`;
-          } else {
-            liveMetaSummary = ', LiveDoc: new';
+          const wb = writeBatch(db);
+          for (const op of chunk) {
+            wb.set(op.ref, op.data);
           }
-          await setDoc(op.ref, payload);
-        } catch (slipErr) {
-          const badNumbers = Object.entries(payload)
-            .filter(([k, v]) => k.endsWith('Paise') && (!Number.isInteger(v) || (k !== 'netPayablePaise' && Number(v) < 0)))
-            .map(([k, v]) => `${k}=${String(v)}`);
-          const payloadMeta = `keys=${Object.keys(payload).length}, deptId="${payload.departmentId || ''}", deptName="${payload.departmentName || ''}", desig="${payload.designation}", days=[${payload.totalDays},${payload.presentDays ?? '-'},${payload.paidDays},${payload.lopDays},${payload.weeklyOffDays},${payload.paidLeaveDays},${payload.overtimeDays ?? '-'},${payload.overtimeHours}], vis=${String(payload.employeeVisible)}, authUidLen=${payload.authUid.length}, by="${payload.uploadedByEmail}", at="${payload.uploadedAt}", upd="${payload.updatedAt}", badNums=[${badNumbers.join(',')}], ${lockDiagSummary}`;
-          const detail = `Salary slip write failed for ${payload.employeeName} (Emp ID: ${payload.employeeId}, Branch ID: ${payload.branchId}, Month: ${payload.monthKey}, Slip ID: ${payload.slipId}, Gross: ${payload.grossEarningsPaise}, Ded: ${payload.totalDeductionsPaise}, Net: ${payload.netPayablePaise}, Mode: "${payload.paymentMode || ''}"${liveMetaSummary}, ${payloadMeta}).`;
-          console.error(detail, slipErr, payload);
-          handleFirestoreError(
-            new Error(`${slipErr instanceof Error ? slipErr.message : String(slipErr)} — ${detail}`),
-            OperationType.WRITE,
-            `salary_slips/${payload.slipId}`,
-          );
+          await wb.commit();
+        } catch (batchErr) {
+          const batchErrMsg = (batchErr instanceof Error ? batchErr.message : String(batchErr)).toLowerCase();
+          if (batchErrMsg.includes('permission') && auth.currentUser) {
+            await auth.currentUser.getIdToken(true).catch(() => undefined);
+          }
+          // Self-heal per slip: re-read exact live immutable fields if the doc already exists in Firestore,
+          // and isolate any single offending slip with crystal-clear diagnostics.
+          for (const op of chunk) {
+            let payload = op.data;
+            let liveExists = false;
+            let liveMetaSummary = '';
+            try {
+              const liveSnap = await getDoc(op.ref);
+              liveExists = liveSnap.exists();
+              if (liveExists) {
+                const liveData = liveSnap.data() as Partial<SalarySlip>;
+                if (
+                  typeof liveData.uploadedAt === 'string' &&
+                  liveData.uploadedAt.length > 0 &&
+                  liveData.uploadedAt.length <= 40
+                ) {
+                  payload = { ...payload, uploadedAt: liveData.uploadedAt };
+                }
+                liveMetaSummary = `, LiveDoc: exists(slipId=${String(liveData.slipId || '')}, empId=${String(liveData.employeeId || '')}, month=${String(liveData.monthKey || '')}, uploadedAtMatch=${liveData.uploadedAt === payload.uploadedAt})`;
+              } else {
+                liveMetaSummary = ', LiveDoc: new';
+              }
+              await setDoc(op.ref, payload);
+            } catch (slipErr) {
+              const badNumbers = Object.entries(payload)
+                .filter(([k, v]) => k.endsWith('Paise') && (!Number.isInteger(v) || (k !== 'netPayablePaise' && Number(v) < 0)))
+                .map(([k, v]) => `${k}=${String(v)}`);
+              const payloadMeta = `keys=${Object.keys(payload).length}, deptId="${payload.departmentId || ''}", deptName="${payload.departmentName || ''}", desig="${payload.designation}", days=[${payload.totalDays},${payload.presentDays ?? '-'},${payload.paidDays},${payload.lopDays},${payload.weeklyOffDays},${payload.paidLeaveDays},${payload.overtimeDays ?? '-'},${payload.overtimeHours}], vis=${String(payload.employeeVisible)}, authUidLen=${payload.authUid.length}, by="${payload.uploadedByEmail}", at="${payload.uploadedAt}", upd="${payload.updatedAt}", badNums=[${badNumbers.join(',')}], ${lockDiagSummary}`;
+              const detail = `Salary slip write failed for ${payload.employeeName} (Emp ID: ${payload.employeeId}, Branch ID: ${payload.branchId}, Month: ${payload.monthKey}, Slip ID: ${payload.slipId}, Gross: ${payload.grossEarningsPaise}, Ded: ${payload.totalDeductionsPaise}, Net: ${payload.netPayablePaise}, Mode: "${payload.paymentMode || ''}"${liveMetaSummary}, ${payloadMeta}).`;
+              console.error(detail, slipErr, payload);
+              handleFirestoreError(
+                new Error(`${slipErr instanceof Error ? slipErr.message : String(slipErr)} — ${detail}`),
+                OperationType.WRITE,
+                `salary_slips/${payload.slipId}`,
+              );
+            }
+          }
         }
-      }
-    }
+      }),
+    );
   }
 
   // 2. Commit Employee Master + atomic Pillar 7 active_auth_uids sync
@@ -848,8 +869,8 @@ export async function publishSalarySlipsBatch(params: {
     if (item.nextDeptId) departmentsSynced += 1;
   };
 
-  for (let i = 0; i < empSyncOps.length; i += 180) {
-    const chunk = empSyncOps.slice(i, i + 180);
+  for (let i = 0; i < empSyncOps.length; i += 6) {
+    const chunk = empSyncOps.slice(i, i + 6);
     try {
       const wb = writeBatch(db);
       for (const item of chunk) {

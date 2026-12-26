@@ -3085,6 +3085,89 @@ export async function linkVerifiedSaleIdsToEmployees(params: {
 
 // --- STAGING, APPROVAL, REJECTION & TRANSACTION-LOCKED IDEMPOTENT PUBLISHING WORKFLOW ---
 const PUBLISH_LOCK_STALE_MS = 5 * 60 * 1000;
+const ADMIN_SAFE_MINI_BATCH_SIZE = 8;
+const ADMIN_SAFE_CONCURRENT_BATCHES = 4;
+
+function isCurrentUserMainOwner(): boolean {
+  const u = auth.currentUser;
+  return Boolean(
+    u &&
+      u.emailVerified === true &&
+      (u.email || '').trim().toLowerCase() === MAIN_OWNER_EMAIL.toLowerCase(),
+  );
+}
+
+function isPermissionDeniedError(err: unknown): boolean {
+  const code = String((err as { code?: string })?.code || '').toLowerCase();
+  const msg = (err instanceof Error ? err.message : String(err)).toLowerCase();
+  return (
+    code === 'permission-denied' ||
+    msg.includes('permission-denied') ||
+    msg.includes('missing or insufficient permissions')
+  );
+}
+
+async function commitWriteOpsInSafeMiniBatches(
+  ops: Array<{ type: 'set'; ref: ReturnType<typeof doc>; data: unknown } | { type: 'delete'; ref: ReturnType<typeof doc> }>,
+): Promise<void> {
+  if (ops.length === 0) return;
+
+  const chunks: Array<typeof ops> = [];
+  for (let i = 0; i < ops.length; i += ADMIN_SAFE_MINI_BATCH_SIZE) {
+    chunks.push(ops.slice(i, i + ADMIN_SAFE_MINI_BATCH_SIZE));
+  }
+
+  const commitSingleOp = async (
+    op: (typeof ops)[number],
+  ): Promise<void> => {
+    try {
+      if (op.type === 'set') {
+        await setDoc(op.ref, op.data);
+      } else {
+        await deleteDoc(op.ref);
+      }
+    } catch (err) {
+      if (isPermissionDeniedError(err) && auth.currentUser) {
+        await auth.currentUser.getIdToken(true).catch(() => undefined);
+        await sleepMs(250);
+        if (op.type === 'set') {
+          await setDoc(op.ref, op.data);
+        } else {
+          await deleteDoc(op.ref);
+        }
+        return;
+      }
+      throw err;
+    }
+  };
+
+  for (let c = 0; c < chunks.length; c += ADMIN_SAFE_CONCURRENT_BATCHES) {
+    const wave = chunks.slice(c, c + ADMIN_SAFE_CONCURRENT_BATCHES);
+    await Promise.all(
+      wave.map(async (chunk) => {
+        const wb = writeBatch(db);
+        for (const op of chunk) {
+          if (op.type === 'set') {
+            wb.set(op.ref, op.data);
+          } else {
+            wb.delete(op.ref);
+          }
+        }
+        try {
+          await wb.commit();
+        } catch (batchErr) {
+          if (isPermissionDeniedError(batchErr) && auth.currentUser) {
+            await auth.currentUser.getIdToken(true).catch(() => undefined);
+          }
+          // Fall back per-op so Firestore's 20-lookup batch cap for non-Owner Admins never blocks uploads
+          for (const op of chunk) {
+            await commitSingleOp(op);
+          }
+        }
+      }),
+    );
+  }
+}
 
 export async function stageValidatedBatch(params: {
   fileName: string;
@@ -3183,19 +3266,16 @@ export async function stageValidatedBatch(params: {
   };
 
   try {
-    const stageOps: Array<() => { ref: ReturnType<typeof doc>; data: ImportBatch | ImportBatchRow }> = [
-      () => ({ ref: doc(db, 'import_batches', batchId), data: batchDoc }),
-      ...stagedRows.map((row) => () => ({ ref: doc(db, 'import_batch_rows', row.rowId), data: row })),
+    const stageWriteOps: Array<{ type: 'set'; ref: ReturnType<typeof doc>; data: ImportBatch | ImportBatchRow }> = [
+      { type: 'set', ref: doc(db, 'import_batches', batchId), data: batchDoc },
+      ...stagedRows.map((row) => ({
+        type: 'set' as const,
+        ref: doc(db, 'import_batch_rows', row.rowId),
+        data: row,
+      })),
     ];
 
-    for (let i = 0; i < stageOps.length; i += 400) {
-      const wb = writeBatch(db);
-      for (const buildOp of stageOps.slice(i, i + 400)) {
-        const op = buildOp();
-        wb.set(op.ref, op.data);
-      }
-      await wb.commit();
-    }
+    await commitWriteOpsInSafeMiniBatches(stageWriteOps);
 
     await recordAuditLog({
       action: 'IMPORT_BATCH_STAGED',
@@ -3352,6 +3432,30 @@ export async function publishApprovedBatch(params: {
     if (batchMonthKeys.size === 0 && /^\d{4}-\d{2}$/.test(fallbackBatchMk)) {
       batchMonthKeys.add(fallbackBatchMk);
     }
+
+    // Pre-check Payroll Locks so Admins get an actionable message instead of raw PERMISSION_DENIED
+    if (batchMonthKeys.size > 0) {
+      try {
+        const lockSnap = await getDoc(doc(db, 'portal_settings', 'payroll_locks'));
+        if (lockSnap.exists()) {
+          const lockData = lockSnap.data() as { lockedMonths?: unknown };
+          if (Array.isArray(lockData.lockedMonths)) {
+            const lockedSet = new Set(lockData.lockedMonths.map((m) => String(m || '').trim()));
+            const blockedMonths = Array.from(batchMonthKeys).filter((mk) => lockedSet.has(mk));
+            if (blockedMonths.length > 0) {
+              throw new Error(
+                `Payroll-Locked: Month ${blockedMonths.join(', ')} is locked by the Main Owner. Unlock it in Pro Insights & Loans before publishing incentives.`,
+              );
+            }
+          }
+        }
+      } catch (lockErr) {
+        if (lockErr instanceof Error && lockErr.message.startsWith('Payroll-Locked:')) {
+          throw lockErr;
+        }
+      }
+    }
+
     const fetchScopedPublished = async (): Promise<PublishedIncentive[]> => {
       if (batchMonthKeys.size === 0) return listAllPublishedIncentives();
       const lists = await Promise.all(
@@ -3620,7 +3724,19 @@ export async function publishApprovedBatch(params: {
         now,
       });
       if (summaryDoc.sourceType === 'NO_DATA') {
-        pendingDeletes.push(doc(db, 'monthly_summaries', summaryId));
+        if (isCurrentUserMainOwner()) {
+          pendingDeletes.push(doc(db, 'monthly_summaries', summaryId));
+        } else {
+          // Assigned Admins cannot hard-delete monthly_summaries under firestore.rules;
+          // updating to sourceType='NO_DATA' preserves auditability and hides the empty row everywhere.
+          pendingSets.push({
+            ref: doc(db, 'monthly_summaries', summaryId),
+            data: {
+              ...summaryDoc,
+              employeeVisible: false,
+            },
+          });
+        }
       } else {
         pendingSets.push({
           ref: doc(db, 'monthly_summaries', summaryId),
@@ -3632,20 +3748,10 @@ export async function publishApprovedBatch(params: {
       }
     }
 
-    for (let i = 0; i < pendingSets.length; i += 400) {
-      const wb = writeBatch(db);
-      for (const op of pendingSets.slice(i, i + 400)) {
-        wb.set(op.ref, op.data);
-      }
-      await wb.commit();
-    }
-    for (let i = 0; i < pendingDeletes.length; i += 400) {
-      const wb = writeBatch(db);
-      for (const ref of pendingDeletes.slice(i, i + 400)) {
-        wb.delete(ref);
-      }
-      await wb.commit();
-    }
+    await commitWriteOpsInSafeMiniBatches([
+      ...pendingSets.map((op) => ({ type: 'set' as const, ref: op.ref, data: op.data })),
+      ...pendingDeletes.map((ref) => ({ type: 'delete' as const, ref })),
+    ]);
 
     await updateDoc(batchRef, {
       status: 'PUBLISHED',
@@ -3813,13 +3919,22 @@ async function recomputeAffectedMonthlySummaries(params: {
     });
 
     if (summaryDoc.sourceType === 'NO_DATA') {
-      opsByPath.set(ref.path, { type: 'delete', ref });
+      if (isCurrentUserMainOwner()) {
+        opsByPath.set(ref.path, { type: 'delete', ref });
+      } else {
+        opsByPath.set(ref.path, {
+          type: 'set',
+          ref,
+          data: { ...summaryDoc, employeeVisible: false },
+        });
+      }
     } else {
       opsByPath.set(ref.path, { type: 'set', ref, data: summaryDoc });
     }
   }
 
   // Sweep all existing monthly_summaries docs in every affected monthKey so zero orphaned or NO_DATA docs remain
+  const ownerCanDelete = isCurrentUserMainOwner();
   for (const mk of monthKeySet) {
     const monthSnap = await getDocs(
       query(collection(db, 'monthly_summaries'), where('monthKey', '==', mk)),
@@ -3850,23 +3965,21 @@ async function recomputeAffectedMonthlySummaries(params: {
         now: params.now,
       });
       if (recomputed.sourceType === 'NO_DATA') {
-        opsByPath.set(snapDoc.ref.path, { type: 'delete', ref: snapDoc.ref });
+        if (ownerCanDelete) {
+          opsByPath.set(snapDoc.ref.path, { type: 'delete', ref: snapDoc.ref });
+        } else if (existing.sourceType !== 'NO_DATA' || existing.grandTotalPaise !== 0) {
+          opsByPath.set(snapDoc.ref.path, {
+            type: 'set',
+            ref: snapDoc.ref,
+            data: { ...recomputed, employeeVisible: false },
+          });
+        }
       }
     }
   }
 
   const ops = Array.from(opsByPath.values());
-  for (let i = 0; i < ops.length; i += 400) {
-    const wb = writeBatch(db);
-    for (const op of ops.slice(i, i + 400)) {
-      if (op.type === 'delete') {
-        wb.delete(op.ref);
-      } else {
-        wb.set(op.ref, op.data);
-      }
-    }
-    await wb.commit();
-  }
+  await commitWriteOpsInSafeMiniBatches(ops);
 }
 
 export async function updateImportBatch(params: {

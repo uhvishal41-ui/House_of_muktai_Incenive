@@ -10,7 +10,7 @@ import {
   updatePassword,
   type User,
 } from 'firebase/auth';
-import { doc, getDoc, onSnapshot } from 'firebase/firestore';
+import { doc, getDoc, getDocFromServer, onSnapshot } from 'firebase/firestore';
 import {
   adminUsernameToAuthEmail,
   adminUsernameToRotatedAuthEmail,
@@ -130,57 +130,64 @@ async function resolveAdminAccess(currentUser: User): Promise<{
     };
   }
 
+  let snap;
   try {
-    const snap = await getDoc(doc(db, 'admins', currentUser.uid));
-    if (!snap.exists()) {
+    snap = await getDoc(doc(db, 'admins', currentUser.uid));
+  } catch {
+    try {
+      await currentUser.getIdToken(true).catch(() => undefined);
+      snap = await getDocFromServer(doc(db, 'admins', currentUser.uid));
+    } catch {
       return {
         isMainOwner: false,
         isSuperAdmin: false,
         adminAccount: null,
         blockedReason: isPasswordAdminDomain
-          ? 'This Admin account is not authorized or has been removed by the Main Owner.'
+          ? 'Unable to verify Admin authorization. Please contact the Main Owner.'
           : null,
       };
     }
-    const data = snap.data() as AdminAccountRecord;
-    const isPasswordAuthorized =
-      isPasswordAdminDomain &&
-      data.role === 'SUPER_ADMIN' &&
-      data.active === true &&
-      data.authType === 'PASSWORD';
-    const isGoogleAuthorized =
-      !isPasswordAdminDomain &&
-      currentUser.emailVerified === true &&
-      data.role === 'SUPER_ADMIN' &&
-      data.active === true;
+  }
 
-    if (isPasswordAuthorized || isGoogleAuthorized) {
-      return {
-        isMainOwner: false,
-        isSuperAdmin: true,
-        adminAccount: data,
-        blockedReason: null,
-      };
-    }
-
+  if (!snap.exists()) {
     return {
       isMainOwner: false,
       isSuperAdmin: false,
       adminAccount: null,
       blockedReason: isPasswordAdminDomain
-        ? 'This Admin account has been suspended by the Main Owner.'
-        : null,
-    };
-  } catch {
-    return {
-      isMainOwner: false,
-      isSuperAdmin: false,
-      adminAccount: null,
-      blockedReason: isPasswordAdminDomain
-        ? 'Unable to verify Admin authorization. Please contact the Main Owner.'
+        ? 'This Admin account is not authorized or has been removed by the Main Owner.'
         : null,
     };
   }
+  const data = snap.data() as AdminAccountRecord;
+  const isPasswordAuthorized =
+    isPasswordAdminDomain &&
+    data.role === 'SUPER_ADMIN' &&
+    data.active === true &&
+    data.authType === 'PASSWORD';
+  const isGoogleAuthorized =
+    !isPasswordAdminDomain &&
+    currentUser.emailVerified === true &&
+    data.role === 'SUPER_ADMIN' &&
+    data.active === true;
+
+  if (isPasswordAuthorized || isGoogleAuthorized) {
+    return {
+      isMainOwner: false,
+      isSuperAdmin: true,
+      adminAccount: data,
+      blockedReason: null,
+    };
+  }
+
+  return {
+    isMainOwner: false,
+    isSuperAdmin: false,
+    adminAccount: null,
+    blockedReason: isPasswordAdminDomain
+      ? 'This Admin account has been suspended by the Main Owner.'
+      : null,
+  };
 }
 
 export function AuthProvider({ children }: { children: React.ReactNode }) {
@@ -404,6 +411,7 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
       const candidateEmail = candidateEmails[i];
       try {
         const cred = await signInWithEmailAndPassword(auth, candidateEmail, password);
+        await cred.user.getIdToken(true).catch(() => undefined);
         const access = await resolveAdminAccess(cred.user);
         if (access.isSuperAdmin) {
           return;
