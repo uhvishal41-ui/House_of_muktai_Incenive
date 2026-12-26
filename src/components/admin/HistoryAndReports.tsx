@@ -396,6 +396,8 @@ export function HistoryAndReports({
       await approveImportBatch(batch.batchId);
       setMessage(`Approved batch ${batch.batchId}.`);
       await onRefresh();
+    } catch (err) {
+      setMessage(err instanceof Error ? err.message : 'Unable to approve batch.');
     } finally {
       setBusyBatchId(null);
     }

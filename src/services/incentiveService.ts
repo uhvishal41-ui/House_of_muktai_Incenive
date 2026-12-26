@@ -3,6 +3,7 @@ import {
   deleteDoc,
   doc,
   getDoc,
+  getDocFromServer,
   getDocs,
   limit,
   onSnapshot,
@@ -3107,6 +3108,100 @@ function isPermissionDeniedError(err: unknown): boolean {
   );
 }
 
+async function updateDocWithAuthRetry(
+  ref: ReturnType<typeof doc>,
+  data: Record<string, unknown>,
+): Promise<void> {
+  try {
+    await updateDoc(ref, data);
+  } catch (err) {
+    if (isPermissionDeniedError(err) && auth.currentUser) {
+      await auth.currentUser.getIdToken(true).catch(() => undefined);
+      await sleepMs(250);
+      await updateDoc(ref, data);
+      return;
+    }
+    throw err;
+  }
+}
+
+async function diagnoseImportBatchPermissionError(
+  batchId: string,
+  stage: 'tx_lock' | 'get_batch' | 'update_lock',
+): Promise<string> {
+  const user = auth.currentUser;
+  if (!user) return `[stage=${stage}, signedIn=false]`;
+  const parts: string[] = [`stage=${stage}`];
+
+  try {
+    const adminSnap = await getDocFromServer(doc(db, 'admins', user.uid));
+    if (!adminSnap.exists()) {
+      parts.push('adminExists=false');
+    } else {
+      const a = adminSnap.data() as Record<string, unknown>;
+      const adminEmail = typeof a.email === 'string' ? a.email.trim().toLowerCase() : '';
+      const tokenEmail = (user.email || '').trim().toLowerCase();
+      parts.push(
+        `adminExists=true`,
+        `active=${a.active === true}`,
+        `roleOk=${a.role === 'SUPER_ADMIN'}`,
+        `authType=${typeof a.authType === 'string' ? a.authType : 'missing'}`,
+        `emailMatch=${Boolean(adminEmail && tokenEmail && adminEmail === tokenEmail)}`,
+      );
+    }
+  } catch {
+    parts.push('adminRead=denied');
+  }
+
+  try {
+    const batchSnap = await getDocFromServer(doc(db, 'import_batches', batchId));
+    if (!batchSnap.exists()) {
+      parts.push('batchExists=false');
+    } else {
+      const b = batchSnap.data() as Record<string, unknown>;
+      const required = [
+        'batchId',
+        'fileName',
+        'fileSha256',
+        'businessDate',
+        'status',
+        'totalRows',
+        'validRows',
+        'errorRows',
+        'duplicateRows',
+        'correctionRows',
+        'totalIncentivePaise',
+        'uploadedByUid',
+        'uploadedByEmail',
+        'createdAt',
+        'updatedAt',
+      ];
+      const missing = required.filter((k) => !(k in b));
+      parts.push(`batchStatus=${typeof b.status === 'string' ? b.status : 'unknown'}`);
+      if (missing.length > 0) {
+        parts.push(`missing=${missing.join(',')}`);
+      }
+      if (typeof b.businessDate === 'string') {
+        parts.push(`bizDateLen=${b.businessDate.length}`);
+      }
+      if (typeof b.fileName === 'string') {
+        parts.push(`fileNameLen=${b.fileName.length}`);
+      }
+      if (b.periodStart !== undefined) {
+        parts.push(`pStartOk=${/^\d{4}-\d{2}-\d{2}$/.test(String(b.periodStart))}`);
+      }
+      if (b.periodEnd !== undefined) {
+        parts.push(`pEndOk=${/^\d{4}-\d{2}-\d{2}$/.test(String(b.periodEnd))}`);
+      }
+      parts.push(`keys=${Object.keys(b).length}`);
+    }
+  } catch {
+    parts.push('batchRead=denied');
+  }
+
+  return `[${parts.join(', ')}]`;
+}
+
 async function commitWriteOpsInSafeMiniBatches(
   ops: Array<{ type: 'set'; ref: ReturnType<typeof doc>; data: unknown } | { type: 'delete'; ref: ReturnType<typeof doc> }>,
 ): Promise<void> {
@@ -3295,7 +3390,7 @@ export async function approveImportBatch(batchId: string): Promise<void> {
   if (!user) throw new Error('Authentication required.');
   const now = new Date().toISOString();
   try {
-    await updateDoc(doc(db, 'import_batches', batchId), {
+    await updateDocWithAuthRetry(doc(db, 'import_batches', batchId), {
       status: 'APPROVED',
       approvedByEmail: (user.email || 'admin').slice(0, 180),
       updatedAt: now,
@@ -3314,7 +3409,7 @@ export async function approveImportBatch(batchId: string): Promise<void> {
 export async function rejectImportBatch(batchId: string, reason: string): Promise<void> {
   const now = new Date().toISOString();
   try {
-    await updateDoc(doc(db, 'import_batches', batchId), {
+    await updateDocWithAuthRetry(doc(db, 'import_batches', batchId), {
       status: 'REJECTED',
       rejectionReason: reason.trim().slice(0, 300) || 'Rejected by Super Admin during review.',
       updatedAt: now,
@@ -3361,55 +3456,115 @@ export async function publishApprovedBatch(params: {
   const lockId = generateRecordId('LOCK');
   const now = new Date().toISOString();
 
-  // STEP 1: Acquire atomic publish lock via runTransaction (prevents concurrent double-publish)
-  let lockedBatch: ImportBatch;
-  try {
-    lockedBatch = await runTransaction(db, async (tx) => {
+  const buildLockUpdate = (current: ImportBatch) => {
+    if (current.status === 'PUBLISHED') {
+      throw new Error(`Batch ${params.batch.batchId} is already PUBLISHED.`);
+    }
+    if (current.status === 'REJECTED') {
+      throw new Error(`Batch ${params.batch.batchId} was REJECTED and cannot be published.`);
+    }
+    if (current.status === 'PROCESSING') {
+      const startedMs = current.publishStartedAt ? Date.parse(current.publishStartedAt) : 0;
+      const isStale = startedMs > 0 && Date.now() - startedMs > PUBLISH_LOCK_STALE_MS;
+      if (!isStale) {
+        throw new Error(
+          `Batch ${params.batch.batchId} is currently PROCESSING in another session. Please wait before retrying.`,
+        );
+      }
+    } else if (current.status !== 'APPROVED' && current.status !== 'FAILED') {
+      throw new Error(
+        `Batch ${params.batch.batchId} must be APPROVED (or FAILED for retry) before publishing. Current status: ${current.status}.`,
+      );
+    }
+
+    const nextAttempts =
+      typeof current.publishAttemptCount === 'number' &&
+      Number.isInteger(current.publishAttemptCount) &&
+      current.publishAttemptCount >= 0
+        ? current.publishAttemptCount + 1
+        : 1;
+
+    const lockPatch = {
+      status: 'PROCESSING' as const,
+      publishLockId: lockId,
+      publishStartedAt: now,
+      publishAttemptCount: nextAttempts,
+      lastPublishError: '',
+      updatedAt: now,
+    };
+
+    return {
+      lockPatch,
+      nextBatch: {
+        ...current,
+        ...lockPatch,
+      },
+    };
+  };
+
+  const acquireLockViaTransaction = async (): Promise<ImportBatch> => {
+    return runTransaction(db, async (tx) => {
       const snap = await tx.get(batchRef);
       if (!snap.exists()) {
         throw new Error(`Import batch ${params.batch.batchId} not found.`);
       }
-      const current = snap.data() as ImportBatch;
-      if (current.status === 'PUBLISHED') {
-        throw new Error(`Batch ${params.batch.batchId} is already PUBLISHED.`);
-      }
-      if (current.status === 'REJECTED') {
-        throw new Error(`Batch ${params.batch.batchId} was REJECTED and cannot be published.`);
-      }
-      if (current.status === 'PROCESSING') {
-        const startedMs = current.publishStartedAt ? Date.parse(current.publishStartedAt) : 0;
-        const isStale = startedMs > 0 && Date.now() - startedMs > PUBLISH_LOCK_STALE_MS;
-        if (!isStale) {
-          throw new Error(
-            `Batch ${params.batch.batchId} is currently PROCESSING in another session. Please wait before retrying.`,
-          );
-        }
-      } else if (current.status !== 'APPROVED' && current.status !== 'FAILED') {
-        throw new Error(
-          `Batch ${params.batch.batchId} must be APPROVED (or FAILED for retry) before publishing. Current status: ${current.status}.`,
-        );
-      }
-
-      const nextAttempts = (current.publishAttemptCount || 0) + 1;
-      tx.update(batchRef, {
-        status: 'PROCESSING',
-        publishLockId: lockId,
-        publishStartedAt: now,
-        publishAttemptCount: nextAttempts,
-        lastPublishError: '',
-        updatedAt: now,
-      });
-
-      return {
-        ...current,
-        status: 'PROCESSING',
-        publishLockId: lockId,
-        publishStartedAt: now,
-        publishAttemptCount: nextAttempts,
-      };
+      const { lockPatch, nextBatch } = buildLockUpdate(snap.data() as ImportBatch);
+      tx.update(batchRef, lockPatch);
+      return nextBatch;
     });
+  };
+
+  // STEP 1: Acquire atomic publish lock via runTransaction (prevents concurrent double-publish),
+  // with ID-token refresh retry and non-transactional server-read + updateDoc fallback for
+  // assigned Password Admins when Firestore's transaction channel rejects with permission-denied.
+  let lockedBatch: ImportBatch;
+  try {
+    try {
+      lockedBatch = await acquireLockViaTransaction();
+    } catch (txErr) {
+      if (!isPermissionDeniedError(txErr)) {
+        throw txErr;
+      }
+      await user.getIdToken(true).catch(() => undefined);
+      await sleepMs(250);
+      try {
+        lockedBatch = await acquireLockViaTransaction();
+      } catch (txRetryErr) {
+        if (!isPermissionDeniedError(txRetryErr)) {
+          throw txRetryErr;
+        }
+        let serverSnap;
+        try {
+          serverSnap = await getDocFromServer(batchRef);
+        } catch (getErr) {
+          if (isPermissionDeniedError(getErr)) {
+            const diag = await diagnoseImportBatchPermissionError(params.batch.batchId, 'get_batch');
+            throw new Error(
+              `${getErr instanceof Error ? getErr.message : String(getErr)} ${diag}`,
+            );
+          }
+          throw getErr;
+        }
+        if (!serverSnap.exists()) {
+          throw new Error(`Import batch ${params.batch.batchId} not found.`);
+        }
+        const { lockPatch, nextBatch } = buildLockUpdate(serverSnap.data() as ImportBatch);
+        try {
+          await updateDocWithAuthRetry(batchRef, lockPatch);
+        } catch (updErr) {
+          if (isPermissionDeniedError(updErr)) {
+            const diag = await diagnoseImportBatchPermissionError(params.batch.batchId, 'update_lock');
+            throw new Error(
+              `${updErr instanceof Error ? updErr.message : String(updErr)} ${diag}`,
+            );
+          }
+          throw updErr;
+        }
+        lockedBatch = nextBatch;
+      }
+    }
   } catch (error) {
-    if (error instanceof Error && !error.message.includes('permission')) {
+    if (error instanceof Error && !isPermissionDeniedError(error)) {
       throw error;
     }
     handleFirestoreError(error, OperationType.UPDATE, `import_batches/${params.batch.batchId}`);
@@ -3753,7 +3908,7 @@ export async function publishApprovedBatch(params: {
       ...pendingDeletes.map((ref) => ({ type: 'delete' as const, ref })),
     ]);
 
-    await updateDoc(batchRef, {
+    await updateDocWithAuthRetry(batchRef, {
       status: 'PUBLISHED',
       publishedByEmail: (user.email || 'admin').slice(0, 180),
       supersededRows: supersededCount,
@@ -3796,7 +3951,7 @@ export async function publishApprovedBatch(params: {
     const errMsg = (error instanceof Error ? error.message : String(error)).slice(0, 300);
     // Safely unlock batch into FAILED state so Super Admin can inspect and retry idempotently
     try {
-      await updateDoc(batchRef, {
+      await updateDocWithAuthRetry(batchRef, {
         status: 'FAILED',
         lastPublishError: errMsg,
         updatedAt: new Date().toISOString(),
