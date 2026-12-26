@@ -450,6 +450,31 @@ service cloud.firestore {
         && isNonEmptyString(data.updatedAt, 40);
     }
 
+    // Strict validator for non-terminal lifecycle-only batch transitions (approve, lock, publish, fail, reject)
+    // Validates every mutable lifecycle field without breaking when an older staged doc carries a non-lifecycle legacy field.
+    function isValidImportBatchLifecyclePatch(data) {
+      return 'status' in data
+        && (
+          data.status == 'UPLOADED'
+          || data.status == 'VALIDATED'
+          || data.status == 'APPROVED'
+          || data.status == 'PROCESSING'
+          || data.status == 'PUBLISHED'
+          || data.status == 'FAILED'
+          || data.status == 'REJECTED'
+        )
+        && isOptionalString(data, 'approvedByEmail', 180)
+        && isOptionalString(data, 'publishedByEmail', 180)
+        && isOptionalNonNegInt(data, 'supersededRows')
+        && isOptionalString(data, 'publishLockId', 128)
+        && isOptionalString(data, 'publishStartedAt', 40)
+        && isOptionalNonNegInt(data, 'publishAttemptCount')
+        && isOptionalString(data, 'lastPublishError', 300)
+        && isOptionalString(data, 'rejectionReason', 300)
+        && 'updatedAt' in data
+        && isNonEmptyString(data.updatedAt, 40);
+    }
+
     function isValidImportBatchRow(data) {
       return data.keys().hasAll([
           'rowId', 'batchId', 'rowNumber', 'businessDate', 'employeeId',
@@ -1465,14 +1490,15 @@ service cloud.firestore {
       allow get: if isValidId(batchId) && isSuperAdmin();
       allow list: if isSuperAdmin();
       allow create: if isValidId(batchId) && isSuperAdmin() && isValidImportBatch(incoming()) && incoming().batchId == batchId;
-      allow update: if isValidId(batchId) && isSuperAdmin() && isValidImportBatch(incoming())
+      allow update: if isValidId(batchId) && isSuperAdmin()
         && incoming().batchId == existing().batchId
         && incoming().fileSha256 == existing().fileSha256
         && incoming().createdAt == existing().createdAt
         && (
-          // Action A: Non-terminal batch lifecycle transitions and staged edits
+          // Action A: Non-terminal batch lifecycle transitions and staged edits (full blueprint validation)
           (
-            existing().status != 'PUBLISHED'
+            isValidImportBatch(incoming())
+            && existing().status != 'PUBLISHED'
             && existing().status != 'REJECTED'
             && incoming().diff(existing()).affectedKeys().hasOnly([
               'fileName', 'importType', 'periodStart', 'periodEnd', 'businessDate',
@@ -1486,7 +1512,8 @@ service cloud.firestore {
           )
           // Action B: Post-publish batch metadata & recomputed totals update (unlocked months for Super Admin; Main Owner always; status locked to PUBLISHED)
           || (
-            (
+            isValidImportBatch(incoming())
+            && (
               isMainOwner()
               || (
                 isSuperAdmin()
@@ -1502,6 +1529,17 @@ service cloud.firestore {
               'totalIncentivePaise', 'totalSaleAmtPaise', 'totalSaleQty',
               'correctionNote', 'updatedAt'
             ])
+          )
+          // Action C: Non-terminal lifecycle-only status transitions (approve, lock, publish, fail, reject)
+          || (
+            existing().status != 'PUBLISHED'
+            && existing().status != 'REJECTED'
+            && incoming().diff(existing()).affectedKeys().hasOnly([
+              'status', 'approvedByEmail', 'publishedByEmail', 'supersededRows',
+              'publishLockId', 'publishStartedAt', 'publishAttemptCount', 'lastPublishError',
+              'rejectionReason', 'updatedAt'
+            ])
+            && isValidImportBatchLifecyclePatch(incoming())
           )
         );
       allow delete: if isValidId(batchId) && (

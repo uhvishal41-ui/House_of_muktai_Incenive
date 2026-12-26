@@ -3128,10 +3128,28 @@ async function updateDocWithAuthRetry(
 async function diagnoseImportBatchPermissionError(
   batchId: string,
   stage: 'tx_lock' | 'get_batch' | 'update_lock',
+  lockPatch?: Record<string, unknown>,
 ): Promise<string> {
   const user = auth.currentUser;
   if (!user) return `[stage=${stage}, signedIn=false]`;
   const parts: string[] = [`stage=${stage}`];
+
+  try {
+    const tokenResult = await user.getIdTokenResult(false);
+    const claimEmail =
+      typeof tokenResult.claims.email === 'string'
+        ? tokenResult.claims.email.trim().toLowerCase()
+        : '';
+    const userEmail = (user.email || '').trim().toLowerCase();
+    parts.push(
+      `claimEmailOk=${Boolean(claimEmail)}`,
+      `claimEmailMatch=${Boolean(claimEmail && userEmail && claimEmail === userEmail)}`,
+      `claimUidMatch=${tokenResult.claims.user_id === user.uid || tokenResult.claims.sub === user.uid}`,
+      `provider=${String(tokenResult.signInProvider || 'unknown')}`,
+    );
+  } catch {
+    parts.push('claimRead=failed');
+  }
 
   try {
     const adminSnap = await getDocFromServer(doc(db, 'admins', user.uid));
@@ -3158,42 +3176,148 @@ async function diagnoseImportBatchPermissionError(
     if (!batchSnap.exists()) {
       parts.push('batchExists=false');
     } else {
-      const b = batchSnap.data() as Record<string, unknown>;
+      const existing = batchSnap.data() as Record<string, unknown>;
+      const merged: Record<string, unknown> = lockPatch ? { ...existing, ...lockPatch } : existing;
+
       const required = [
-        'batchId',
-        'fileName',
-        'fileSha256',
-        'businessDate',
-        'status',
-        'totalRows',
-        'validRows',
-        'errorRows',
-        'duplicateRows',
-        'correctionRows',
-        'totalIncentivePaise',
-        'uploadedByUid',
-        'uploadedByEmail',
-        'createdAt',
-        'updatedAt',
+        'batchId', 'fileName', 'fileSha256', 'businessDate', 'status',
+        'totalRows', 'validRows', 'errorRows', 'duplicateRows', 'correctionRows',
+        'totalIncentivePaise', 'uploadedByUid', 'uploadedByEmail', 'createdAt', 'updatedAt',
       ];
-      const missing = required.filter((k) => !(k in b));
-      parts.push(`batchStatus=${typeof b.status === 'string' ? b.status : 'unknown'}`);
-      if (missing.length > 0) {
-        parts.push(`missing=${missing.join(',')}`);
+      const allowed = new Set([
+        'batchId', 'fileName', 'fileSha256', 'importType', 'periodStart', 'periodEnd',
+        'businessDate', 'status', 'overlapResolutionMode', 'totalRows', 'validRows', 'errorRows',
+        'duplicateRows', 'correctionRows', 'overlapRows', 'supersededRows', 'branchTransferRows',
+        'skippedBlankRows', 'skippedSummaryRows', 'totalIncentivePaise', 'totalSaleAmtPaise',
+        'totalSaleQty', 'componentLabels', 'uploadedByUid', 'uploadedByEmail',
+        'approvedByEmail', 'publishedByEmail', 'publishLockId', 'publishStartedAt',
+        'publishAttemptCount', 'lastPublishError', 'rejectionReason', 'correctionNote',
+        'createdAt', 'updatedAt',
+      ]);
+      const actionAAllowed = new Set([
+        'fileName', 'importType', 'periodStart', 'periodEnd', 'businessDate',
+        'status', 'overlapResolutionMode', 'totalRows', 'validRows', 'errorRows', 'duplicateRows',
+        'correctionRows', 'overlapRows', 'supersededRows', 'branchTransferRows',
+        'totalIncentivePaise', 'totalSaleAmtPaise', 'totalSaleQty',
+        'approvedByEmail', 'publishedByEmail',
+        'publishLockId', 'publishStartedAt', 'publishAttemptCount', 'lastPublishError',
+        'rejectionReason', 'correctionNote', 'updatedAt',
+      ]);
+
+      const missing = required.filter((k) => !(k in merged));
+      const extraKeys = Object.keys(merged).filter((k) => !allowed.has(k));
+      const badPatchKeys = lockPatch
+        ? Object.keys(lockPatch).filter((k) => !actionAAllowed.has(k))
+        : [];
+
+      const isNonEmptyStr = (v: unknown, max: number) =>
+        typeof v === 'string' && v.length >= 1 && v.length <= max;
+      const isOptStr = (obj: Record<string, unknown>, k: string, max: number) =>
+        !(k in obj) || (typeof obj[k] === 'string' && (obj[k] as string).length <= max);
+      const isOptNonNegInt = (obj: Record<string, unknown>, k: string) =>
+        !(k in obj) ||
+        (typeof obj[k] === 'number' && Number.isInteger(obj[k]) && (obj[k] as number) >= 0);
+      const isOptInt = (obj: Record<string, unknown>, k: string) =>
+        !(k in obj) || (typeof obj[k] === 'number' && Number.isInteger(obj[k]));
+      const isOptNum = (obj: Record<string, unknown>, k: string) =>
+        !(k in obj) || (typeof obj[k] === 'number' && Number.isFinite(obj[k]));
+      const isIso = (v: unknown) => typeof v === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(v);
+      const isValidIdStr = (v: unknown) =>
+        typeof v === 'string' && v.length <= 128 && /^[a-zA-Z0-9_\-]+$/.test(v);
+
+      const ruleFails: string[] = [];
+      if (missing.length > 0) ruleFails.push(`missing:${missing.join('|')}`);
+      if (extraKeys.length > 0) ruleFails.push(`extra:${extraKeys.join('|')}`);
+      if (badPatchKeys.length > 0) ruleFails.push(`badPatch:${badPatchKeys.join('|')}`);
+      if (!isValidIdStr(batchId)) ruleFails.push('pathBatchId');
+      if (!isValidIdStr(merged.batchId)) ruleFails.push('batchId');
+      if (merged.batchId !== batchId) ruleFails.push('batchIdMismatch');
+      if (!isNonEmptyStr(merged.fileName, 180)) ruleFails.push(`fileName:${typeof merged.fileName}`);
+      if (!isNonEmptyStr(merged.fileSha256, 128))
+        ruleFails.push(`fileSha256:${typeof merged.fileSha256}:${String(merged.fileSha256 ?? '').length}`);
+      if ('importType' in merged && !['DAILY', 'MONTHLY', 'CUSTOM_PERIOD'].includes(String(merged.importType)))
+        ruleFails.push(`importType:${String(merged.importType)}`);
+      if ('periodStart' in merged && !isIso(merged.periodStart))
+        ruleFails.push(`periodStart:${String(merged.periodStart)}`);
+      if ('periodEnd' in merged && !isIso(merged.periodEnd))
+        ruleFails.push(`periodEnd:${String(merged.periodEnd)}`);
+      if (!isNonEmptyStr(merged.businessDate, 20))
+        ruleFails.push(`businessDate:${String(merged.businessDate)}`);
+      if (!['UPLOADED', 'VALIDATED', 'APPROVED', 'PROCESSING', 'PUBLISHED', 'FAILED', 'REJECTED'].includes(String(merged.status)))
+        ruleFails.push(`status:${String(merged.status)}`);
+      if (
+        'overlapResolutionMode' in merged &&
+        !['BLOCK', 'SKIP_OVERLAP', 'RECONCILE_SUPERSEDE'].includes(String(merged.overlapResolutionMode))
+      ) {
+        ruleFails.push(`overlapResolutionMode:${String(merged.overlapResolutionMode)}`);
       }
-      if (typeof b.businessDate === 'string') {
-        parts.push(`bizDateLen=${b.businessDate.length}`);
+      for (const k of ['totalRows', 'validRows', 'errorRows', 'duplicateRows', 'correctionRows']) {
+        const v = merged[k];
+        if (typeof v !== 'number' || !Number.isInteger(v) || v < 0) {
+          ruleFails.push(`${k}:${typeof v}:${String(v)}`);
+        }
       }
-      if (typeof b.fileName === 'string') {
-        parts.push(`fileNameLen=${b.fileName.length}`);
+      for (const k of [
+        'overlapRows', 'supersededRows', 'branchTransferRows',
+        'skippedBlankRows', 'skippedSummaryRows', 'publishAttemptCount',
+      ]) {
+        if (!isOptNonNegInt(merged, k)) ruleFails.push(`${k}:${typeof merged[k]}:${String(merged[k])}`);
       }
-      if (b.periodStart !== undefined) {
-        parts.push(`pStartOk=${/^\d{4}-\d{2}-\d{2}$/.test(String(b.periodStart))}`);
+      if (typeof merged.totalIncentivePaise !== 'number' || !Number.isInteger(merged.totalIncentivePaise)) {
+        ruleFails.push(`totalIncentivePaise:${typeof merged.totalIncentivePaise}:${String(merged.totalIncentivePaise)}`);
       }
-      if (b.periodEnd !== undefined) {
-        parts.push(`pEndOk=${/^\d{4}-\d{2}-\d{2}$/.test(String(b.periodEnd))}`);
+      if (!isOptInt(merged, 'totalSaleAmtPaise')) {
+        ruleFails.push(`totalSaleAmtPaise:${typeof merged.totalSaleAmtPaise}:${String(merged.totalSaleAmtPaise)}`);
       }
-      parts.push(`keys=${Object.keys(b).length}`);
+      if (!isOptNum(merged, 'totalSaleQty')) {
+        ruleFails.push(`totalSaleQty:${typeof merged.totalSaleQty}:${String(merged.totalSaleQty)}`);
+      }
+      if ('componentLabels' in merged) {
+        const cl = merged.componentLabels;
+        if (!cl || typeof cl !== 'object' || Array.isArray(cl)) {
+          ruleFails.push(`componentLabels:${typeof cl}`);
+        } else {
+          const clObj = cl as Record<string, unknown>;
+          const clKeys = Object.keys(clObj);
+          const expected = ['component1', 'component2', 'component3'];
+          if (clKeys.length !== 3 || !expected.every((k) => k in clObj)) {
+            ruleFails.push(`componentLabelsKeys:${clKeys.join('|')}`);
+          } else {
+            for (const k of expected) {
+              if (!isNonEmptyStr(clObj[k], 80)) {
+                ruleFails.push(`componentLabels.${k}:${String(clObj[k] ?? '').length}`);
+              }
+            }
+          }
+        }
+      }
+      if (!isNonEmptyStr(merged.uploadedByUid, 128)) ruleFails.push('uploadedByUid');
+      if (!isNonEmptyStr(merged.uploadedByEmail, 180)) ruleFails.push('uploadedByEmail');
+      if (!isOptStr(merged, 'approvedByEmail', 180)) ruleFails.push('approvedByEmail');
+      if (!isOptStr(merged, 'publishedByEmail', 180)) ruleFails.push('publishedByEmail');
+      if (!isOptStr(merged, 'publishLockId', 128)) ruleFails.push('publishLockId');
+      if (!isOptStr(merged, 'publishStartedAt', 40)) ruleFails.push('publishStartedAt');
+      if (!isOptStr(merged, 'lastPublishError', 300)) ruleFails.push('lastPublishError');
+      if (!isOptStr(merged, 'rejectionReason', 300)) ruleFails.push('rejectionReason');
+      if (!isOptStr(merged, 'correctionNote', 300)) ruleFails.push('correctionNote');
+      if (!isNonEmptyStr(merged.createdAt, 40)) ruleFails.push(`createdAt:${String(merged.createdAt)}`);
+      if (!isNonEmptyStr(merged.updatedAt, 40)) ruleFails.push(`updatedAt:${String(merged.updatedAt)}`);
+
+      parts.push(`batchStatus=${typeof existing.status === 'string' ? existing.status : 'unknown'}`);
+      parts.push(`keys=${Object.keys(existing).length}`);
+      parts.push(`ruleFails=${ruleFails.length > 0 ? ruleFails.join(';') : 'NONE'}`);
+      if (existing.totalIncentivePaise !== undefined) {
+        parts.push(`totInc=${String(existing.totalIncentivePaise)}`);
+      }
+      if (existing.totalSaleAmtPaise !== undefined) {
+        parts.push(`totSale=${String(existing.totalSaleAmtPaise)}`);
+      }
+      if (existing.totalSaleQty !== undefined) {
+        parts.push(`totQty=${String(existing.totalSaleQty)}`);
+      }
+      if (existing.importType !== undefined) {
+        parts.push(`impType=${String(existing.importType)}`);
+      }
     }
   } catch {
     parts.push('batchRead=denied');
@@ -3322,10 +3446,11 @@ export async function stageValidatedBatch(params: {
       r.resolution === 'CORRECTION' ||
       r.resolution === 'SUPERSEDE_CONFLICTS',
   );
-  const totalIncentivePaise = actionableStagedRows.reduce((acc, r) => acc + r.totalPaise, 0);
-  const totalSaleAmtPaise = actionableStagedRows.reduce(
-    (acc, r) => acc + (r.totalSaleAmtPaise || 0),
-    0,
+  const totalIncentivePaise = Math.round(
+    actionableStagedRows.reduce((acc, r) => acc + r.totalPaise, 0),
+  );
+  const totalSaleAmtPaise = Math.round(
+    actionableStagedRows.reduce((acc, r) => acc + (r.totalSaleAmtPaise || 0), 0),
   );
   const totalSaleQty =
     Math.round(actionableStagedRows.reduce((acc, r) => acc + (r.totalSaleQty || 0), 0) * 100) / 100;
@@ -3553,7 +3678,11 @@ export async function publishApprovedBatch(params: {
           await updateDocWithAuthRetry(batchRef, lockPatch);
         } catch (updErr) {
           if (isPermissionDeniedError(updErr)) {
-            const diag = await diagnoseImportBatchPermissionError(params.batch.batchId, 'update_lock');
+            const diag = await diagnoseImportBatchPermissionError(
+              params.batch.batchId,
+              'update_lock',
+              lockPatch,
+            );
             throw new Error(
               `${updErr instanceof Error ? updErr.message : String(updErr)} ${diag}`,
             );
